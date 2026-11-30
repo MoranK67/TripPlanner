@@ -65,6 +65,33 @@ export interface QueryCachePersistence {
   clear(): void;
 }
 
+/**
+ * A query may declare `meta: { persistData }` to choose what of its data is saved, e.g. the trip
+ * lists drop optimistic items that are still being created (LIST-4), so a reload never shows an
+ * item that was not stored. The function itself is not saved (JSON leaves functions out).
+ */
+export type PersistDataTransform = (data: unknown) => unknown;
+
+/** `client` with each query's `meta.persistData` applied to its data. */
+export function withPersistData(client: PersistedClient): PersistedClient {
+  const queries = client.clientState.queries;
+  if (!queries.some((q) => typeof q.meta?.persistData === 'function')) return client;
+  return {
+    ...client,
+    clientState: {
+      ...client.clientState,
+      queries: queries.map((q) => {
+        const transform = q.meta?.persistData;
+        if (typeof transform !== 'function') return q;
+        return {
+          ...q,
+          state: { ...q.state, data: (transform as PersistDataTransform)(q.state.data) },
+        };
+      }),
+    },
+  };
+}
+
 /** Marker: `serialize` returns it for a write that must be dropped (see below). */
 const SKIP_WRITE = '';
 
@@ -93,7 +120,7 @@ export function createQueryCachePersistence(
     key: QUERY_CACHE_STORAGE_KEY,
     throttleTime: QUERY_CACHE_THROTTLE_MS,
     serialize: (client: PersistedClient) =>
-      client.buster === activeBuster ? JSON.stringify(client) : SKIP_WRITE,
+      client.buster === activeBuster ? JSON.stringify(withPersistData(client)) : SKIP_WRITE,
     // Storage full: drop the oldest queries until it fits.
     retry: removeOldestQuery,
   });

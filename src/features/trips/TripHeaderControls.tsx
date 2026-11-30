@@ -16,20 +16,30 @@ import { useDeleteTrip, useTripsQuery } from './hooks';
 import { TripDialog } from './TripDialog';
 import { tripDaysLabel, tripRangeLabel } from './tripLabels';
 
+function defaultTripPath(tripId: string): string {
+  return `/trips/${tripId}`;
+}
+
 /**
  * The trip page's header bar (prototype `.trip-bar`): switch trip (FR-2.1), the trip's range and
  * length, edit (FR-2.6), delete with confirmation (FR-2.7) and new trip. Rendered into the app
  * header through <HeaderActions>. On phones (PHONE-1) only the selector stays in the slim header
  * row; the actions are items of the "⋯" menu and the range is the menu's note. `exportAction`
  * (the export button, FR-7) is passed in by the trip page, so the trips feature does not depend
- * on the export feature.
+ * on the export feature. `tabs` (the timetable / lists navigation, LIST-4) sits right after the
+ * selector, also in the phone's slim row; `tripPath` keeps the current view when switching trips.
  */
 export function TripHeaderControls({
   trip,
   exportAction,
+  tabs,
+  tripPath = defaultTripPath,
 }: {
   trip: Trip;
   exportAction?: ReactNode;
+  tabs?: ReactNode;
+  /** URL of another trip's page; default `/trips/:id` (the timetable). */
+  tripPath?: (tripId: string) => string;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -76,7 +86,7 @@ export function TripHeaderControls({
         id={selectId}
         data-header-primary=""
         value={trip.id}
-        onChange={(e) => navigate(`/trips/${e.target.value}`)}
+        onChange={(e) => navigate(tripPath(e.target.value))}
         className="min-h-9 min-w-0 flex-1 cursor-pointer truncate rounded-[var(--radius-field)] border border-line-strong bg-bg px-3 py-1.5 font-medium text-ink outline-none focus-visible:border-accent-ink focus-visible:ring-2 focus-visible:ring-accent-soft tablet:w-auto tablet:max-w-60 tablet:min-w-40 tablet:flex-none pointer-coarse:min-h-10"
       >
         {options.map((option) => (
@@ -85,6 +95,7 @@ export function TripHeaderControls({
           </option>
         ))}
       </select>
+      {tabs}
       {!collapsed && <span className="text-[13px] text-ink-soft tablet:px-1">{range}</span>}
       {exportAction}
       {/* Phone menu order (PHONE-1): edit 10, export 20, delete 30, new trip 40. */}

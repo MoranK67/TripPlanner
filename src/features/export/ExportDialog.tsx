@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Modal, useToast } from '@/components/ui';
+import { Modal } from '@/components/ui';
 import {
   buildExportLayout,
   fittedExportRange,
@@ -10,10 +10,10 @@ import {
   type ExportHourRange,
   type Trip,
 } from '@/domain';
-import { errorMessage } from '@/i18n/errors';
-import { platform } from '@/platform';
+import { ExportActions } from './ExportActions';
 import { exportText } from './exportText';
 import { EXPORT_MIME, exportFileName, type ExportFormat } from './fileName';
+import { useFileExport } from './useFileExport';
 
 export interface ExportDialogProps {
   open: boolean;
@@ -21,29 +21,6 @@ export interface ExportDialogProps {
   trip: Pick<Trip, 'name' | 'window'>;
   /** All of the trip's activities (bank activities are ignored by the layout). */
   activities: readonly Activity[];
-}
-
-interface GeneratedFile {
-  blob: Blob;
-  name: string;
-  mime: string;
-}
-
-type Step =
-  | { kind: 'idle' }
-  | { kind: 'generating'; format: ExportFormat }
-  /** Generation outlived the tap's user activation: one more tap opens the share sheet. */
-  | { kind: 'ready'; file: GeneratedFile }
-  | { kind: 'saving'; file: GeneratedFile };
-
-/**
- * True when the browser reports that the tap's user activation has expired (generation was slow).
- * A share sheet needs a fresh activation, so the dialog asks for one more tap instead.
- */
-function userActivationExpired(): boolean {
-  const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } })
-    .userActivation;
-  return activation !== undefined && !activation.isActive;
 }
 
 function rangeLabel(startMinute: number, endMinute: number): string {
@@ -58,61 +35,25 @@ function rangeLabel(startMinute: number, endMinute: number): string {
  */
 export function ExportDialog({ open, onClose, trip, activities }: ExportDialogProps) {
   const { t } = useTranslation();
-  const toast = useToast();
   const radioName = useId();
   const [hourRange, setHourRange] = useState<ExportHourRange>('fitted');
-  const [step, setStep] = useState<Step>({ kind: 'idle' });
-  const busy = step.kind === 'generating' || step.kind === 'saving';
-
-  // Ignore results that arrive after the dialog was closed or unmounted.
-  const runRef = useRef(0);
-  useEffect(() => {
-    const runs = runRef;
-    return () => {
-      runs.current += 1;
-    };
-  }, []);
+  const exporter = useFileExport(() => {
+    setHourRange('fitted');
+    onClose();
+  });
+  const { step, busy, ready } = exporter;
 
   const fitted = fittedExportRange(trip.window, activities);
 
   function close() {
     if (busy) return;
-    runRef.current += 1;
-    setStep({ kind: 'idle' });
+    exporter.reset();
     setHourRange('fitted');
     onClose();
   }
 
-  function fail(error: unknown) {
-    console.error('[export] export failed', error);
-    toast.show(t('export.failed', { reason: errorMessage(error, t) }), { tone: 'error' });
-    setStep({ kind: 'idle' });
-  }
-
-  async function save(file: GeneratedFile, run: number) {
-    setStep({ kind: 'saving', file });
-    try {
-      const result = await platform.saveFile(file.blob, file.name, file.mime);
-      if (run !== runRef.current) return;
-      if (result === 'cancelled') {
-        // The user closed the share sheet / save dialog: nothing to report.
-        setStep({ kind: 'idle' });
-        return;
-      }
-      toast.show(t(result === 'shared' ? 'export.shared' : 'export.saved'));
-      setStep({ kind: 'idle' });
-      setHourRange('fitted');
-      onClose();
-    } catch (error) {
-      if (run === runRef.current) fail(error);
-    }
-  }
-
-  async function generate(format: ExportFormat) {
-    if (busy) return;
-    const run = ++runRef.current;
-    setStep({ kind: 'generating', format });
-    try {
+  function generate(format: ExportFormat) {
+    exporter.generate(format, async () => {
       const layout = buildExportLayout(trip, activities, {
         hourRange,
         daysPerPage: format === 'pdf' ? PDF_DAYS_PER_PAGE : undefined,
@@ -123,63 +64,23 @@ export function ExportDialog({ open, onClose, trip, activities }: ExportDialogPr
         format === 'png'
           ? await renderer.renderPng(layout, text)
           : await renderer.renderPdf(layout, text);
-      if (run !== runRef.current) return;
-      const file: GeneratedFile = {
+      return {
         blob,
         name: exportFileName(trip.name, format, t('export.fileFallback')),
         mime: EXPORT_MIME[format],
       };
-      if (userActivationExpired()) {
-        setStep({ kind: 'ready', file });
-        return;
-      }
-      await save(file, run);
-    } catch (error) {
-      if (run === runRef.current) fail(error);
-    }
+    });
   }
 
-  const ready = step.kind === 'ready' || step.kind === 'saving' ? step.file : null;
-
-  const footer = ready ? (
-    <>
-      <Button
-        variant="primary"
-        loading={step.kind === 'saving'}
-        onClick={() => void save(ready, runRef.current)}
-      >
-        {t('export.saveReady')}
-      </Button>
-      <Button variant="ghost" disabled={busy} onClick={close}>
-        {t('common.cancel')}
-      </Button>
-    </>
-  ) : (
-    <>
-      <Button
-        variant="primary"
-        disabled={busy}
-        loading={step.kind === 'generating' && step.format === 'png'}
-        onClick={() => void generate('png')}
-      >
-        {step.kind === 'generating' && step.format === 'png'
-          ? t('export.generating')
-          : t('export.png')}
-      </Button>
-      <Button
-        variant="primary"
-        disabled={busy}
-        loading={step.kind === 'generating' && step.format === 'pdf'}
-        onClick={() => void generate('pdf')}
-      >
-        {step.kind === 'generating' && step.format === 'pdf'
-          ? t('export.generating')
-          : t('export.pdf')}
-      </Button>
-      <Button variant="ghost" disabled={busy} onClick={close}>
-        {t('common.cancel')}
-      </Button>
-    </>
+  const footer = (
+    <ExportActions
+      step={step}
+      busy={busy}
+      ready={ready !== null}
+      onGenerate={generate}
+      onSaveReady={exporter.saveReady}
+      onCancel={close}
+    />
   );
 
   const options: { value: ExportHourRange; label: string; range: string }[] = [

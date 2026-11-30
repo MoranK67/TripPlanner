@@ -315,7 +315,25 @@
     "fileFallback": "טיול",
     "subtitle": "{{start}} עד {{end}}",
     "pageOf": "עמוד {{page}} מתוך {{total}}",
-    "dayCaption": "{{date}} · יום {{n}}"
+    "dayCaption": "{{date}} · יום {{n}}",
+    "lists": {
+      "title": "ייצוא רשימות",
+      "scopeLegend": "מה לייצא?",
+      "scopeOne": "רשימה זו",
+      "scopeAll": "כל הרשימות",
+      "listCount_one": "רשימה אחת",
+      "listCount_two": "שתי רשימות",
+      "listCount_other": "{{count}} רשימות",
+      "allHint_one": "הרשימה של הטיול תיכנס לקובץ.",
+      "allHint_two": "שתי הרשימות של הטיול ייכנסו לקובץ.",
+      "allHint_other": "כל {{count}} הרשימות של הטיול ייכנסו לקובץ.",
+      "pdfHint": "בקובץ PDF רשימה ארוכה ממשיכה בעמודה או בעמוד הבא.",
+      "progress": "{{checked}} מתוך {{total}}",
+      "continued": "(המשך)",
+      "empty": "אין פריטים",
+      "fileOne": "{{trip}} - {{list}}",
+      "fileAll": "{{trip}} - רשימות"
+    }
   },
   "backup": {
     "count": {
@@ -325,7 +343,13 @@
       "activities_one": "אטרקציה אחת",
       "activities_two": "שתי אטרקציות",
       "activities_other": "{{count}} אטרקציות",
-      "noActivities": "בלי אטרקציות"
+      "noActivities": "בלי אטרקציות",
+      "lists_one": "רשימה אחת",
+      "lists_two": "שתי רשימות",
+      "lists_other": "{{count}} רשימות",
+      "listItems_one": "פריט אחד",
+      "listItems_two": "שני פריטים",
+      "listItems_other": "{{count}} פריטים"
     },
     "export": {
       "open": "שמירת גיבוי",
@@ -358,7 +382,8 @@
       "failed": "השחזור לא הצליח, ושום טיול לא נוסף. {{reason}}",
       "uncertain": "לא ברור אם השחזור הסתיים: {{reason}} ייתכן שהטיולים בכל זאת נשמרו. לפני שמנסים שוב, כדאי לסגור את החלון ולבדוק ברשימת הטיולים. שחזור חוזר של אותו קובץ ייצור טיולים כפולים.",
       "timeout": "השרת לא ענה בזמן.",
-      "connectionLost": "החיבור לשרת נקטע."
+      "connectionLost": "החיבור לשרת נקטע.",
+      "successWithLists": "הגיבוי שוחזר: נוספו {{trips}}, {{activities}}, {{lists}}, {{items}}"
     },
     "preview": {
       "format": "סוג הקובץ: {{format}}",
@@ -368,7 +393,9 @@
       "placement": "{{placed}} בלוח · {{bank}} במאגר",
       "warningsTitle_one": "הערה אחת על הקובץ:",
       "warningsTitle_two": "שתי הערות על הקובץ:",
-      "warningsTitle_other": "{{count}} הערות על הקובץ:"
+      "warningsTitle_other": "{{count}} הערות על הקובץ:",
+      "contentsWithLists": "בקובץ: {{trips}} · {{activities}} · {{lists}}, {{items}}",
+      "tripLists": "{{lists}}, {{items}}"
     },
     "formats": {
       "prototype": "גיבוי מהגרסה הקודמת (אב־הטיפוס)",
@@ -380,7 +407,13 @@
       "activity": "אטרקציה \"{{name}}\"",
       "activityNumber": "אטרקציה מספר {{n}}",
       "activityInTrip": "{{activity}} ב{{trip}}",
-      "line": "{{where}}: {{message}}"
+      "line": "{{where}}: {{message}}",
+      "list": "רשימה \"{{name}}\"",
+      "listNumber": "רשימה מספר {{n}}",
+      "listInTrip": "{{list}} ב{{trip}}",
+      "itemNumber": "פריט מספר {{n}}",
+      "itemInList": "{{item}} ב{{list}}",
+      "listNumberNamed": "רשימה מספר {{n}} (\"{{name}}\")"
     },
     "parseErrors": {
       "too_large": "הקובץ גדול מדי בשביל קובץ גיבוי.",
@@ -410,7 +443,8 @@
       "general": {
         "trips": "אין טיולים לשחזור.",
         "too_many_trips": "אפשר לשחזר עד {{maxTrips}} טיולים בכל פעם.",
-        "too_many_activities": "אפשר לשחזר עד {{maxActivities}} אטרקציות בכל פעם."
+        "too_many_activities": "אפשר לשחזר עד {{maxActivities}} אטרקציות בכל פעם.",
+        "too_many_list_items_total": "בקובץ יותר מ־{{maxBackupListItems}} פריטי רשימות, ואפשר לשחזר עד {{maxBackupListItems}} בכל פעם."
       },
       "trip": {
         "trip": "הטיול פגום",
@@ -420,7 +454,9 @@
         "invalid_start_minute": "שעת ההתחלה של הטיול לא תקינה",
         "invalid_end_minute": "שעת הסיום של הטיול לא תקינה",
         "end_not_after_start": "סוף הטיול לא אחרי ההתחלה שלו",
-        "too_long": "הטיול ארוך מ־{{maxDays}} ימים"
+        "too_long": "הטיול ארוך מ־{{maxDays}} ימים",
+        "lists": "הרשימות של הטיול לא תקינות",
+        "too_many_lists": "בטיול יותר מ־{{maxLists}} רשימות"
       },
       "activity": {
         "item": "האטרקציה פגומה",
@@ -431,12 +467,42 @@
         "start_minute": "שעת ההתחלה של האטרקציה בלוח לא תקינה",
         "overlap": "האטרקציה חופפת לאטרקציה אחרת בלוח",
         "outside_trip_window": "האטרקציה מחוץ לזמני הטיול"
+      },
+      "list": {
+        "list": "הרשימה פגומה",
+        "title": "שם הרשימה חסר או ארוך מ־{{listTitleMax}} תווים",
+        "kind": "סוג הרשימה לא תקין",
+        "color": "הצבע של הרשימה לא תקין",
+        "checkable": "הגדרת הסימון של הרשימה לא תקינה",
+        "items": "הפריטים של הרשימה לא תקינים",
+        "too_many_items": "ברשימה יותר מ־{{maxListItems}} פריטים"
+      },
+      "listItem": {
+        "item": "הפריט פגום",
+        "text": "הפריט חסר או ארוך מ־{{listItemMax}} תווים",
+        "checked": "הסימון של הפריט לא תקין"
       }
+    },
+    "listWarnings": {
+      "lists_invalid": "הרשימות של הטיול פגומות, והטיול ישוחזר בלי רשימות",
+      "list_invalid": "הרשימה פגומה ולא תשוחזר",
+      "list_title_invalid": "שם הרשימה חסר או ארוך מ־{{listTitleMax}} תווים, והרשימה לא תשוחזר",
+      "list_color_replaced": "הצבע של הרשימה לא תקין, והוחלף בצבע אחר",
+      "list_item_invalid": "הפריט חסר או ארוך מ־{{listItemMax}} תווים, ולא ישוחזר",
+      "lists_truncated": "בטיול יותר מ־{{maxLists}} רשימות, והרשימות מכאן והלאה לא ישוחזרו",
+      "list_items_truncated": "ברשימה יותר מ־{{maxListItems}} פריטים, והפריטים מכאן והלאה לא ישוחזרו"
     }
   },
   "planner": {
     "notFound": "הטיול לא נמצא. ייתכן שהוא נמחק.",
-    "timetable": "לוח הזמנים"
+    "timetable": "לוח הזמנים",
+    "tabs": {
+      "label": "תצוגות הטיול",
+      "schedule": "לוח זמנים",
+      "scheduleShort": "לו״ז",
+      "lists": "רשימות"
+    },
+    "lists": "הרשימות של הטיול"
   },
   "schedule": {
     "timetable": {
@@ -641,5 +707,177 @@
     "sidebar": "מאגר אטרקציות",
     "sidebarBody": "פאנל צד: 270 פיקסלים במחשב, 240 בטאבלט, ומעל הלוח בטלפון.",
     "mainBody": "האזור הראשי (לוח הזמנים)."
+  },
+  "lists": {
+    "title": "רשימות",
+    "kinds": {
+      "todo": "משימות",
+      "packing": "ציוד לטיול",
+      "notes": "נקודות חשובות"
+    },
+    "kindLabel": "סוג: {{kind}}",
+    "count": {
+      "lists_one": "רשימה אחת",
+      "lists_two": "שתי רשימות",
+      "lists_other": "{{count}} רשימות",
+      "items_one": "פריט אחד",
+      "items_two": "שני פריטים",
+      "items_other": "{{count}} פריטים",
+      "noItems": "בלי פריטים"
+    },
+    "toolbar": {
+      "label": "פעולות לרשימות",
+      "new": "+ רשימה חדשה",
+      "aiImport": "ייבוא מ-AI",
+      "export": "ייצוא"
+    },
+    "loadFailed": "לא הצלחתי לטעון את הרשימות.",
+    "empty": {
+      "title": "אין עדיין רשימות",
+      "body": "משימות לפני הטיול, ציוד לארוז ונקודות חשובות לזכור, הכול כאן ליד לוח הזמנים.",
+      "quickLabel": "יצירה מהירה",
+      "quick": {
+        "todo": "+ רשימת משימות",
+        "packing": "+ ציוד לטיול",
+        "notes": "+ נקודות חשובות"
+      }
+    },
+    "limitReached": "בטיול כבר {{maxLists}} רשימות, וזה המקסימום.",
+    "card": {
+      "progress": "{{checked}} מתוך {{total}}",
+      "progressLabel": "סומנו {{checked}} מתוך {{total}}",
+      "menu": "פעולות לרשימה {{title}}",
+      "rename": "שינוי שם",
+      "color": "צבע",
+      "kind": "סוג הרשימה",
+      "checkable": "עם סימון ✓",
+      "copy": "העתקה לטיול אחר",
+      "export": "ייצוא",
+      "moveEarlier": "הזזה למקום הקודם",
+      "moveLater": "הזזה למקום הבא",
+      "delete": "מחיקת הרשימה",
+      "moved": "הרשימה {{title}} עברה למקום {{position}} מתוך {{total}}"
+    },
+    "items": {
+      "label": "הפריטים ב{{title}}",
+      "empty": "אין עדיין פריטים",
+      "newLabelIn": "פריט חדש ב{{title}}",
+      "newPlaceholder": "פריט חדש",
+      "addLabel": "הוספת הפריט",
+      "full": "ברשימה כבר {{maxItems}} פריטים, וזה המקסימום.",
+      "menu": "פעולות לפריט {{text}}",
+      "edit": "עריכה",
+      "editLabel": "עריכת הפריט",
+      "moveUp": "הזזה למעלה",
+      "moveDown": "הזזה למטה",
+      "delete": "מחיקה",
+      "saving": "נשמר…",
+      "moved": "{{text}} עבר למקום {{position}} מתוך {{total}}",
+      "keyboardHint": "Alt עם חץ למעלה או למטה מזיז את הפריט",
+      "counter": "{{count}} / {{max}}"
+    },
+    "textErrors": {
+      "empty": "צריך לכתוב משהו",
+      "control_char": "יש בטקסט תווים לא חוקיים",
+      "too_long": "אפשר עד {{max}} תווים"
+    },
+    "dialog": {
+      "createTitle": "רשימה חדשה",
+      "editTitle": "עריכת הרשימה",
+      "titleLabel": "שם הרשימה",
+      "titleHint": "אפשר להשאיר ריק, ואז שם הרשימה יהיה סוג הרשימה.",
+      "kindLegend": "סוג הרשימה",
+      "kindHint": {
+        "todo": "עם סימון ✓",
+        "packing": "עם סימון ✓",
+        "notes": "בלי סימון"
+      },
+      "colorLabel": "צבע",
+      "create": "יצירת הרשימה",
+      "saved": "הרשימה נשמרה"
+    },
+    "deleteConfirm": {
+      "title": "מחיקת רשימה",
+      "message": "למחוק את הרשימה „{{title}}” ({{items}})? אי אפשר לבטל את המחיקה.",
+      "done": "הרשימה {{title}} נמחקה"
+    },
+    "copy": {
+      "title": "העתקה לטיול אחר",
+      "description": "עותק של „{{title}}” יתווסף בסוף הרשימות של הטיול שבוחרים. כל הפריטים יועתקו בלי הסימונים.",
+      "tripLabel": "לאיזה טיול?",
+      "loading": "טוען את הטיולים…",
+      "noTrips": "אין עוד טיולים. אפשר ליצור טיול חדש ואז להעתיק אליו.",
+      "submit": "העתקה",
+      "done": "הרשימה „{{title}}” הועתקה לטיול „{{trip}}”",
+      "uncertain": "השרת לא ענה בזמן, ולא ברור אם ההעתקה הצליחה. לפני שמנסים שוב, כדאי לבדוק ברשימות של הטיול „{{trip}}”."
+    },
+    "ai": {
+      "title": "ייבוא רשימות מ-AI",
+      "description": "מעתיקים הודעה מוכנה ל-ChatGPT או ל-Claude, ואת התשובה מדביקים כאן. לפני שמשהו נשמר יופיע סיכום של הרשימות.",
+      "kindLegend": "איזו רשימה?",
+      "kinds": {
+        "todo": "משימות",
+        "packing": "ציוד לטיול",
+        "notes": "נקודות חשובות",
+        "multi": "כמה רשימות"
+      },
+      "textLabel": "התשובה של ה-AI",
+      "placeholder": "# ציוד לטיול\n- מטען לטלפון\n- נעלי הליכה נוחות",
+      "formatHint": "כל רשימה מתחילה בשורה עם # ושם הרשימה, וכל פריט בשורה שמתחילה ב-\"-\". שורות לפני הכותרת הראשונה נכנסות לרשימה אחת.",
+      "empty": "אחרי ההדבקה יופיעו כאן הרשימות שזוהו.",
+      "none": "לא זוהו רשימות",
+      "previewLabel": "הרשימות שזוהו",
+      "summary": "זוהו {{lists}}, {{items}}",
+      "listDetail": "{{kind}} · {{items}}",
+      "colorMenu": "צבע לרשימה {{title}}",
+      "colorTrigger": "צבע לרשימה {{title}}: {{color}}",
+      "issuesTitle_one": "הערה אחת על הטקסט:",
+      "issuesTitle_two": "שתי הערות על הטקסט:",
+      "issuesTitle_other": "{{count}} הערות על הטקסט:",
+      "issue": "שורה {{line}}: {{message}}",
+      "reasons": {
+        "item_too_long": "הפריט ארוך מ־{{textMax}} תווים, ולא ייכנס",
+        "title_too_long": "שם הרשימה ארוך מ־{{titleMax}} תווים, והוא קוצר",
+        "too_many_items": "ברשימה כבר {{maxItems}} פריטים, והפריטים מכאן והלאה לא ייכנסו",
+        "too_many_lists": "בטיול אפשר עד {{maxLists}} רשימות, והרשימות מכאן והלאה לא ייכנסו",
+        "empty_list": "כותרת בלי פריטים, ולכן הרשימה הזו לא תיווצר",
+        "ignored_line": "טקסט שאינו פריט, ולא ייכנס"
+      },
+      "submitNone": "הוספת הרשימות",
+      "submit_one": "הוספת רשימה אחת",
+      "submit_two": "הוספת שתי רשימות",
+      "submit_other": "הוספת {{count}} רשימות",
+      "success": "נוספו {{lists}}, {{items}}",
+      "failed": "הייבוא לא הצליח, ושום רשימה לא נוספה. {{reason}}",
+      "uncertain": "לא ברור אם הייבוא הסתיים: החיבור לשרת נקטע או שהשרת לא ענה בזמן. ייתכן שהרשימות בכל זאת נוספו. לפני שמנסים שוב, כדאי לסגור את החלון ולבדוק בדף הרשימות, כי ייבוא חוזר יוסיף אותן פעמיים."
+    },
+    "errors": {
+      "validation": {
+        "title": "שם הרשימה חסר, ארוך מ־{{titleMax}} תווים או כולל תווים לא חוקיים.",
+        "kind": "סוג הרשימה לא תקין.",
+        "color": "הצבע של הרשימה לא תקין.",
+        "text": "הטקסט של הפריט חסר, ארוך מ־{{textMax}} תווים או כולל תווים לא חוקיים.",
+        "position": "הסדר של הרשימה לא תקין. כדאי לרענן ולנסות שוב.",
+        "checkable": "הגדרת הסימון של הרשימה לא תקינה.",
+        "lists": "אין רשימות לייבוא.",
+        "too_many_lists": "בטיול אפשר עד {{maxLists}} רשימות.",
+        "too_many_list_items": "ברשימה אפשר עד {{maxItems}} פריטים."
+      },
+      "notFound": {
+        "trip": "הטיול לא נמצא. ייתכן שהוא נמחק.",
+        "list": "הרשימה לא נמצאה. ייתכן שהיא נמחקה.",
+        "list_item": "הפריט לא נמצא. ייתכן שהוא נמחק."
+      },
+      "import": {
+        "title": "ברשימה {{list}}: השם חסר, ארוך מ־{{titleMax}} תווים או כולל תווים לא חוקיים.",
+        "kind": "ברשימה {{list}}: הסוג לא תקין.",
+        "color": "ברשימה {{list}}: הצבע לא תקין.",
+        "checkable": "ברשימה {{list}}: הגדרת הסימון לא תקינה.",
+        "items": "ברשימה {{list}}: הפריטים לא תקינים.",
+        "too_many_items": "ברשימה {{list}} יש יותר מ־{{maxItems}} פריטים.",
+        "itemText": "ברשימה {{list}}, פריט {{item}}: הטקסט חסר, ארוך מ־{{textMax}} תווים או כולל תווים לא חוקיים.",
+        "itemChecked": "ברשימה {{list}}, פריט {{item}}: הסימון לא תקין."
+      }
+    }
   }
 }

@@ -25,6 +25,7 @@ import {
 } from '@/components/ui';
 import {
   ACTIVITY_NAME_MAX,
+  buildAiPrompt,
   formatDurationHe,
   IMPORT_TYPES,
   MAX_IMPORT_ROWS,
@@ -391,7 +392,7 @@ function ImportForm({
           components={{ code: <code className="rounded bg-accent-soft px-1 text-accent-ink" /> }}
         />
       </p>
-      <AiPromptCopy trip={trip} type={type} />
+      <AiPromptCopy getPrompt={() => buildAiPrompt(trip, type)} />
       <Field label={t('import.textLabel')}>
         <Textarea
           ref={textareaRef}

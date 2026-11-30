@@ -16,13 +16,15 @@ import {
   parseBackup,
   type BackupParseResult,
   type BackupTrip,
-  type BackupWarning,
 } from '@/domain';
 import { tripDaysLabel, tripRangeLabel } from '@/features/trips';
 import {
   activityCountLabel,
   BACKUP_FORMAT_KEYS,
   importErrorMessage,
+  listCountLabel,
+  listItemCountLabel,
+  listWarningMessage,
   parseErrorMessage,
   tripCountLabel,
   warningMessage,
@@ -127,11 +129,19 @@ function ImportForm({ onDone }: { onDone: () => void }) {
     importBackup.reset();
     importBackup.mutate(toImport, {
       onSuccess: (counts) => {
+        const lists = counts.lists ?? 0;
         toast.show(
-          t('backup.import.success', {
-            trips: tripCountLabel(counts.trips, t),
-            activities: activityCountLabel(counts.activities, t),
-          }),
+          lists > 0
+            ? t('backup.import.successWithLists', {
+                trips: tripCountLabel(counts.trips, t),
+                activities: activityCountLabel(counts.activities, t),
+                lists: listCountLabel(lists, t),
+                items: listItemCountLabel(counts.listItems ?? 0, t),
+              })
+            : t('backup.import.success', {
+                trips: tripCountLabel(counts.trips, t),
+                activities: activityCountLabel(counts.activities, t),
+              }),
         );
         onDone();
       },
@@ -188,7 +198,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
       {result && !result.ok && (
         <>
           <FormError>{parseErrorMessage(result.error, t)}</FormError>
-          <WarningList warnings={result.warnings} />
+          <WarningList messages={result.warnings.map((w) => warningMessage(w, t))} />
         </>
       )}
       {result?.ok && <Preview result={result} />}
@@ -222,10 +232,17 @@ function Preview({ result }: { result: Extract<BackupParseResult, { ok: true }> 
     <>
       <div className="mb-3 rounded-xl bg-accent-soft px-3 py-2.5 text-[13.5px] leading-relaxed text-ink">
         <p className="m-0 font-medium">
-          {t('backup.preview.contents', {
-            trips: tripCountLabel(result.trips.length, t),
-            activities: activityCountLabel(result.activityCount, t),
-          })}
+          {result.listCount > 0
+            ? t('backup.preview.contentsWithLists', {
+                trips: tripCountLabel(result.trips.length, t),
+                activities: activityCountLabel(result.activityCount, t),
+                lists: listCountLabel(result.listCount, t),
+                items: listItemCountLabel(result.listItemCount, t),
+              })
+            : t('backup.preview.contents', {
+                trips: tripCountLabel(result.trips.length, t),
+                activities: activityCountLabel(result.activityCount, t),
+              })}
         </p>
         <p className="m-0 text-ink-soft">
           {t('backup.preview.format', { format: t(BACKUP_FORMAT_KEYS[result.format]) })}
@@ -242,7 +259,12 @@ function Preview({ result }: { result: Extract<BackupParseResult, { ok: true }> 
         ))}
       </ul>
 
-      <WarningList warnings={result.warnings} />
+      <WarningList
+        messages={[
+          ...result.warnings.map((w) => warningMessage(w, t)),
+          ...result.listWarnings.map((w) => listWarningMessage(w, t)),
+        ]}
+      />
 
       <p className="mt-0 mb-0 rounded-xl border border-line-strong px-3 py-2 text-[13px] leading-relaxed text-ink-soft">
         {t('backup.import.addOnly')}
@@ -255,6 +277,8 @@ function TripRow({ trip }: { trip: BackupTrip }) {
   const { t } = useTranslation();
   const placed = trip.activities.filter((a) => a.placement !== null).length;
   const bank = trip.activities.length - placed;
+  const lists = trip.lists ?? [];
+  const listItems = lists.reduce((sum, list) => sum + list.items.length, 0);
   return (
     <li className="border-b border-line px-3 py-2 text-[13.5px] last:border-b-0">
       <span className="block font-semibold [overflow-wrap:anywhere]">{trip.name}</span>
@@ -265,23 +289,31 @@ function TripRow({ trip }: { trip: BackupTrip }) {
         {activityCountLabel(trip.activities.length, t)}
         {trip.activities.length > 0 && ` (${t('backup.preview.placement', { placed, bank })})`}
       </span>
+      {lists.length > 0 && (
+        <span className="block text-[12.5px] leading-relaxed text-ink-soft">
+          {t('backup.preview.tripLists', {
+            lists: listCountLabel(lists.length, t),
+            items: listItemCountLabel(listItems, t),
+          })}
+        </span>
+      )}
     </li>
   );
 }
 
-function WarningList({ warnings }: { warnings: readonly BackupWarning[] }) {
+function WarningList({ messages }: { messages: readonly string[] }) {
   const { t } = useTranslation();
   const titleId = useId();
-  if (warnings.length === 0) return null;
+  if (messages.length === 0) return null;
   return (
     <div className="mb-3 rounded-xl bg-pastel-butter px-3 py-2.5 text-[13px] leading-relaxed text-ink">
       <p id={titleId} className="m-0 mb-1 font-semibold">
-        {t('backup.preview.warningsTitle', { count: warnings.length })}
+        {t('backup.preview.warningsTitle', { count: messages.length })}
       </p>
       <ul aria-labelledby={titleId} className="m-0 max-h-[160px] list-disc overflow-auto ps-5">
-        {warnings.map((warning, index) => (
+        {messages.map((message, index) => (
           <li key={index} className="[overflow-wrap:anywhere]">
-            {warningMessage(warning, t)}
+            {message}
           </li>
         ))}
       </ul>

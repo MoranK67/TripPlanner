@@ -1,16 +1,18 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { ToastProvider } from '@/components/ui';
+import { HeaderMenuProvider, HeaderSlotProvider, ToastProvider } from '@/components/ui';
 import { AppError } from '@/data';
 import { TripPage } from './TripPage';
 
 const trips = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(async () => []) }));
 const activities = vi.hoisted(() => ({ delete: vi.fn(), update: vi.fn(), create: vi.fn() }));
+const lists = vi.hoisted(() => ({ listByTrip: vi.fn(async () => []) }));
 
 vi.mock('@/data', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/data')>();
-  return { ...actual, tripsRepo: trips, activitiesRepo: activities };
+  return { ...actual, tripsRepo: trips, activitiesRepo: activities, listsRepo: lists };
 });
 
 function renderPage() {
@@ -295,5 +297,87 @@ describe('TripPage offline (M7.3, FR-8.3)', () => {
       await queryClient.refetchQueries({ queryKey: ['trips', 'detail', 'trip-1'] });
     });
     expect(await screen.findByRole('heading', { name: /הטיול לא נמצא/ })).toBeInTheDocument();
+  });
+});
+
+const romeTrip = {
+  trip: {
+    id: 'trip-1',
+    name: 'רומא',
+    window: { startDate: '2026-05-01', startMinute: 600, endDate: '2026-05-03', endMinute: 1080 },
+    colorCursor: 0,
+  },
+  activities: [],
+};
+
+/** The trip page on its real route shape (both tabs on one route), with the app header slot. */
+function renderTabs(path: string) {
+  function Shell() {
+    const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+    return (
+      <HeaderMenuProvider collapsed={false}>
+        <div ref={setSlot} data-testid="header" />
+        <HeaderSlotProvider target={slot}>
+          <TripPage />
+        </HeaderSlotProvider>
+      </HeaderMenuProvider>
+    );
+  }
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/trips/:tripId',
+        element: <Shell />,
+        children: [
+          { index: true, element: null },
+          { path: 'lists', element: null },
+        ],
+      },
+    ],
+    { initialEntries: [path] },
+  );
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+describe('trip tabs (LIST-4)', () => {
+  it('shows the lists of the trip on /trips/:id/lists instead of the planner', async () => {
+    trips.get.mockResolvedValue(romeTrip);
+    renderTabs('/trips/trip-1/lists');
+    expect(await screen.findByRole('heading', { name: 'אין עדיין רשימות' })).toBeInTheDocument();
+    expect(lists.listByTrip).toHaveBeenCalledWith('trip-1');
+    expect(screen.queryByRole('region', { name: 'לוח הזמנים' })).not.toBeInTheDocument();
+    // The timetable export is not offered on the lists tab.
+    expect(
+      within(screen.getByTestId('header')).queryByRole('button', { name: 'ייצוא' }),
+    ).toBeNull();
+  });
+
+  it('keeps focus on the tab link when switching tabs', async () => {
+    trips.get.mockResolvedValue(romeTrip);
+    const router = renderTabs('/trips/trip-1');
+    await screen.findByRole('region', { name: 'לוח הזמנים' });
+    const listsTab = screen.getByRole('link', { name: 'רשימות' });
+    listsTab.focus();
+    fireEvent.click(listsTab);
+    expect(await screen.findByRole('heading', { name: 'אין עדיין רשימות' })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/trips/trip-1/lists');
+    // The same link element, still focused: the header was not remounted.
+    expect(screen.getByRole('link', { name: 'רשימות' })).toBe(listsTab);
+    expect(listsTab).toHaveFocus();
+    expect(listsTab).toHaveAttribute('aria-current', 'page');
+
+    const scheduleTab = screen.getByRole('link', { name: 'לוח זמנים' });
+    scheduleTab.focus();
+    fireEvent.click(scheduleTab);
+    await screen.findByRole('region', { name: 'לוח הזמנים' });
+    expect(scheduleTab).toHaveFocus();
   });
 });

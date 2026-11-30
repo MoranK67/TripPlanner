@@ -14,8 +14,8 @@ import { exportTheme, type ExportTheme } from './theme';
 export type { ExportText } from './drawTimetable';
 
 /** JPEG keeps PDF pages small and fast to embed; the background is opaque, so nothing is lost. */
-const PDF_IMAGE_TYPE = 'image/jpeg';
-const PDF_IMAGE_QUALITY = 0.92;
+export const PDF_IMAGE_TYPE = 'image/jpeg';
+export const PDF_IMAGE_QUALITY = 0.92;
 /** Margin around the timetable on a PDF page, in mm. */
 const PDF_MARGIN_MM = 8;
 
@@ -58,12 +58,12 @@ export function renderPageCanvas(
 }
 
 /** Frees a canvas bitmap at once (iOS keeps a tight budget for canvas memory). */
-function release(canvas: HTMLCanvasElement): void {
+export function release(canvas: HTMLCanvasElement): void {
   canvas.width = 0;
   canvas.height = 0;
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob> {
+export function canvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
@@ -73,7 +73,7 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string): Promise<Blob> {
 }
 
 /** Lets the browser paint (the "preparing" state) between heavy steps. */
-function nextFrame(): Promise<void> {
+export function nextFrame(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 

@@ -52,6 +52,8 @@ export const routes: RouteObject[] = [
               return { Component: TripsRoute };
             },
           },
+          // One route for both tabs of a trip: the timetable and its lists (LIST-4). The page
+          // reads the tab from the URL, so switching tabs keeps it (and the header) mounted.
           {
             path: 'trips/:tripId',
             hydrateFallbackElement,
@@ -59,6 +61,11 @@ export const routes: RouteObject[] = [
               const { TripPage } = await import('./TripPage');
               return { Component: TripPage };
             },
+            // The page renders no <Outlet>; `element: null` marks the leaves as intentionally empty.
+            children: [
+              { index: true, element: null },
+              { path: 'lists', element: null },
+            ],
           },
         ],
       },

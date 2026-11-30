@@ -144,6 +144,31 @@ describe('query cache persistence (M7.3)', () => {
     expect(state?.clientState.mutations).toEqual([]);
   });
 
+  it("saves what a query's meta.persistData keeps (LIST-4: no unsaved list items)", async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const client = new QueryClient();
+    const dropPending = (data: unknown) =>
+      Array.isArray(data) ? data.filter((x: { id: string }) => !x.id.startsWith('pending-')) : data;
+    client.setQueryDefaults(['lists'], { meta: { persistData: dropPending } });
+    const persistence = createQueryCachePersistence(client, storage);
+    await persistence.start('u1');
+    client.setQueryData(['lists', 'trip', 't1'], [{ id: 'i1' }, { id: 'pending-abc' }]);
+    client.setQueryData(['trips', 'list'], [{ id: 'pending-trip' }]);
+    await vi.advanceTimersByTimeAsync(QUERY_CACHE_THROTTLE_MS + 10);
+
+    const queries = saved(storage)?.clientState.queries as unknown as {
+      queryKey: unknown[];
+      state: { data: unknown };
+    }[];
+    expect(queries.find((q) => q.queryKey[0] === 'lists')?.state.data).toEqual([{ id: 'i1' }]);
+    // Queries without the meta are saved as they are; the in-memory cache is untouched.
+    expect(queries.find((q) => q.queryKey[0] === 'trips')?.state.data).toEqual([
+      { id: 'pending-trip' },
+    ]);
+    expect(client.getQueryData(['lists', 'trip', 't1'])).toHaveLength(2);
+  });
+
   it('clear() deletes the saved cache, and a save still pending afterwards is dropped', async () => {
     vi.useFakeTimers();
     const storage = memoryStorage();

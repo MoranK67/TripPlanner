@@ -3,14 +3,21 @@
 // unions, so a new code fails the typecheck until it gets a Hebrew message.
 
 import type { TFunction } from 'i18next';
-import { toAppError } from '@/data';
+import { toAppError, type AppErrorLocation } from '@/data';
 import {
   ACTIVITY_NAME_MAX,
+  LIST_ITEM_TEXT_MAX,
+  LIST_TITLE_MAX,
+  MAX_ITEMS_PER_LIST,
+  MAX_LISTS_PER_TRIP,
   MAX_BACKUP_ACTIVITIES,
+  MAX_BACKUP_LIST_ITEMS,
   MAX_BACKUP_TRIPS,
   MAX_TRIP_DAYS,
   TRIP_NAME_MAX,
   type BackupFormat,
+  type BackupListWarning,
+  type BackupListWarningCode,
   type BackupParseError,
   type BackupTrip,
   type BackupWarning,
@@ -26,6 +33,11 @@ export const BACKUP_MESSAGE_PARAMS = {
   maxTrips: MAX_BACKUP_TRIPS,
   maxActivities: MAX_BACKUP_ACTIVITIES,
   maxDays: MAX_TRIP_DAYS,
+  listTitleMax: LIST_TITLE_MAX,
+  listItemMax: LIST_ITEM_TEXT_MAX,
+  maxLists: MAX_LISTS_PER_TRIP,
+  maxListItems: MAX_ITEMS_PER_LIST,
+  maxBackupListItems: MAX_BACKUP_LIST_ITEMS.toLocaleString('he-IL'),
 } as const;
 
 export const BACKUP_FORMAT_KEYS: Readonly<Record<BackupFormat, string>> = {
@@ -59,10 +71,23 @@ export const BACKUP_WARNING_KEYS: Readonly<Record<BackupWarningCode, string>> = 
   placement_overlap: 'backup.warnings.placement_overlap',
 };
 
+/** Problems in a trip's lists (LIST-6, backup version 3). */
+export const BACKUP_LIST_WARNING_KEYS: Readonly<Record<BackupListWarningCode, string>> = {
+  lists_invalid: 'backup.listWarnings.lists_invalid',
+  list_invalid: 'backup.listWarnings.list_invalid',
+  list_title_invalid: 'backup.listWarnings.list_title_invalid',
+  list_color_replaced: 'backup.listWarnings.list_color_replaced',
+  list_item_invalid: 'backup.listWarnings.list_item_invalid',
+  lists_truncated: 'backup.listWarnings.lists_truncated',
+  list_items_truncated: 'backup.listWarnings.list_items_truncated',
+};
+
 /** `backupRepo.importAll` validation reasons without a location (see BackupRepo docs). */
-export type ImportGeneralReason = 'trips' | 'too_many_trips' | 'too_many_activities';
+export type ImportGeneralReason =
+  'trips' | 'too_many_trips' | 'too_many_activities' | 'too_many_list_items_total';
 /** Reasons with a trip location. */
-export type ImportTripReason = 'trip' | 'name' | 'color_cursor' | TripWindowError;
+export type ImportTripReason =
+  'trip' | 'name' | 'color_cursor' | 'lists' | 'too_many_lists' | TripWindowError;
 /** Reasons with an activity location (validation, `overlap`, `outside_trip_window`). */
 export type ImportActivityReason =
   | 'item'
@@ -78,12 +103,15 @@ export const IMPORT_GENERAL_REASON_KEYS: Readonly<Record<ImportGeneralReason, st
   trips: 'backup.importErrors.general.trips',
   too_many_trips: 'backup.importErrors.general.too_many_trips',
   too_many_activities: 'backup.importErrors.general.too_many_activities',
+  too_many_list_items_total: 'backup.importErrors.general.too_many_list_items_total',
 };
 
 export const IMPORT_TRIP_REASON_KEYS: Readonly<Record<ImportTripReason, string>> = {
   trip: 'backup.importErrors.trip.trip',
   name: 'backup.importErrors.trip.name',
   color_cursor: 'backup.importErrors.trip.color_cursor',
+  lists: 'backup.importErrors.trip.lists',
+  too_many_lists: 'backup.importErrors.trip.too_many_lists',
   invalid_date: 'backup.importErrors.trip.invalid_date',
   invalid_start_minute: 'backup.importErrors.trip.invalid_start_minute',
   invalid_end_minute: 'backup.importErrors.trip.invalid_end_minute',
@@ -101,6 +129,34 @@ export const IMPORT_ACTIVITY_REASON_KEYS: Readonly<Record<ImportActivityReason, 
   overlap: 'backup.importErrors.activity.overlap',
   outside_trip_window: 'backup.importErrors.activity.outside_trip_window',
 };
+
+/** Reasons of one list of a trip: `list:<n>:<reason>` (LIST-6, the atomic restore). */
+export type ImportListReason =
+  'list' | 'title' | 'kind' | 'color' | 'checkable' | 'items' | 'too_many_items';
+
+export const IMPORT_LIST_REASON_KEYS: Readonly<Record<ImportListReason, string>> = {
+  list: 'backup.importErrors.list.list',
+  title: 'backup.importErrors.list.title',
+  kind: 'backup.importErrors.list.kind',
+  color: 'backup.importErrors.list.color',
+  checkable: 'backup.importErrors.list.checkable',
+  items: 'backup.importErrors.list.items',
+  too_many_items: 'backup.importErrors.list.too_many_items',
+};
+
+/** Reasons of one list item: `list:<n>:item:<m>:<reason>`. */
+export type ImportListItemReason = 'item' | 'text' | 'checked';
+
+export const IMPORT_LIST_ITEM_REASON_KEYS: Readonly<Record<ImportListItemReason, string>> = {
+  item: 'backup.importErrors.listItem.item',
+  text: 'backup.importErrors.listItem.text',
+  checked: 'backup.importErrors.listItem.checked',
+};
+
+/** `[trip:<t>:]list:<n>[:item:<m>][:<reason>]` (1-based), from the restore's error reason. */
+const LIST_REASON = /^(?:trip:(\d+):)?list:(\d+)(?::item:(\d+))?(?::([a-z_]+))?$/;
+/** `trip:<t>:<reason>` not split into a location by the data layer. */
+const TRIP_REASON = /^trip:(\d+):([a-z_]+)$/;
 
 function keyFor<K extends string>(map: Readonly<Record<K, string>>, reason: string | null) {
   return reason !== null && Object.prototype.hasOwnProperty.call(map, reason)
@@ -148,6 +204,31 @@ export function warningMessage(warning: BackupWarning, t: TFunction): string {
   });
 }
 
+/**
+ * One list warning as a Hebrew line: `<where>: <what happens>`, where is the trip, the list (by
+ * title or number) and, for an item, its number. Indexes are file positions.
+ */
+export function listWarningMessage(warning: BackupListWarning, t: TFunction): string {
+  let where = tripLabel(warning.tripName, warning.tripIndex, t);
+  if (warning.listIndex !== null) {
+    const list = hasText(warning.listTitle)
+      ? t('backup.where.list', { name: warning.listTitle })
+      : t('backup.where.listNumber', { n: warning.listIndex + 1 });
+    const inList =
+      warning.itemIndex === null
+        ? list
+        : t('backup.where.itemInList', {
+            item: t('backup.where.itemNumber', { n: warning.itemIndex + 1 }),
+            list,
+          });
+    where = t('backup.where.listInTrip', { list: inList, trip: where });
+  }
+  return t('backup.where.line', {
+    where,
+    message: t(BACKUP_LIST_WARNING_KEYS[warning.code], BACKUP_MESSAGE_PARAMS),
+  });
+}
+
 export function parseErrorMessage(error: BackupParseError, t: TFunction): string {
   return t(BACKUP_PARSE_ERROR_KEYS[error], BACKUP_MESSAGE_PARAMS);
 }
@@ -157,8 +238,67 @@ export function tripCountLabel(count: number, t: TFunction): string {
   return t('backup.count.trips', { count });
 }
 
+/** "3 רשימות" (LIST-6). */
+export function listCountLabel(count: number, t: TFunction): string {
+  return t('backup.count.lists', { count });
+}
+
+/** "42 פריטים" (LIST-6). */
+export function listItemCountLabel(count: number, t: TFunction): string {
+  return t('backup.count.listItems', { count });
+}
+
 export function activityCountLabel(count: number, t: TFunction): string {
   return count === 0 ? t('backup.count.noActivities') : t('backup.count.activities', { count });
+}
+
+/**
+ * The restore's list errors (LIST-6): `list:<n>…` with a trip location, a raw
+ * `trip:<t>:list:<n>…`, or `trip:<t>:too_many_lists`. `null` for any other reason.
+ */
+function listImportDetail(
+  reason: string | null,
+  location: AppErrorLocation | null,
+  trips: readonly BackupTrip[],
+  t: TFunction,
+): string | null {
+  if (reason === null) return null;
+  const tripAt = (index: number) => tripLabel(trips[index]?.name, index, t);
+  const tripMatch = TRIP_REASON.exec(reason);
+  if (tripMatch) {
+    const key = keyFor(IMPORT_TRIP_REASON_KEYS, tripMatch[2] ?? null);
+    if (!key) return null;
+    return t('backup.where.line', {
+      where: tripAt(Number(tripMatch[1]) - 1),
+      message: t(key, BACKUP_MESSAGE_PARAMS),
+    });
+  }
+  const match = LIST_REASON.exec(reason);
+  if (!match) return null;
+  const [, rawTrip, rawList = '1', rawItem, code] = match;
+  const tripIndex = rawTrip !== undefined ? Number(rawTrip) - 1 : location?.tripIndex;
+  if (tripIndex === undefined) return null;
+  const listIndex = Number(rawList) - 1;
+  const title = trips[tripIndex]?.lists?.[listIndex]?.title;
+  // The list number as the server counts it, with its title when the file has one.
+  const listLabel = hasText(title)
+    ? t('backup.where.listNumberNamed', { n: listIndex + 1, name: title })
+    : t('backup.where.listNumber', { n: listIndex + 1 });
+  const where =
+    rawItem === undefined
+      ? listLabel
+      : t('backup.where.itemInList', {
+          item: t('backup.where.itemNumber', { n: Number(rawItem) }),
+          list: listLabel,
+        });
+  const key =
+    rawItem === undefined
+      ? keyFor(IMPORT_LIST_REASON_KEYS, code ?? 'list')
+      : keyFor(IMPORT_LIST_ITEM_REASON_KEYS, code ?? 'item');
+  return t('backup.where.line', {
+    where: t('backup.where.listInTrip', { list: where, trip: tripAt(tripIndex) }),
+    message: t(key ?? IMPORT_LIST_REASON_KEYS.list, BACKUP_MESSAGE_PARAMS),
+  });
 }
 
 /**
@@ -179,6 +319,9 @@ export function importErrorMessage(
       ),
     });
   }
+
+  const listDetail = listImportDetail(appError.reason, appError.location, trips, t);
+  if (listDetail !== null) return t('backup.import.failed', { reason: listDetail });
 
   let detail: string;
   const location = appError.location;

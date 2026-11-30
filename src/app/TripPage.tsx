@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useMatch, useParams } from 'react-router-dom';
 import { Button, Card, LoadingState } from '@/components/ui';
 import { isAppError } from '@/data';
 import { isInBank, type Activity, type Trip } from '@/domain';
@@ -13,17 +13,24 @@ import {
   TimetableDragRoot,
   usePlacementActions,
 } from '@/features/schedule';
+import { ListsPage } from '@/features/lists';
 import { TripHeaderControls, useTripQuery } from '@/features/trips';
 import { errorMessage } from '@/i18n/errors';
+import { TripTabs } from './TripTabs';
+import { tripViewPath, type TripView } from './tripViewPath';
 
 /**
- * The planner page for one trip: header controls (trips feature), the activity bank in the side
- * panel (bank feature) and the timetable in the main area (schedule feature). It lives in
- * src/app because it composes several features, which must not import each other's pages.
+ * The planner page for one trip: header controls (trips feature) with the "לוח זמנים" | "רשימות"
+ * tabs (LIST-4), then either the activity bank in the side panel (bank feature) and the timetable
+ * in the main area (schedule feature), or the trip's lists (lists feature). It lives in src/app
+ * because it composes several features, which must not import each other's pages.
  */
 export function TripPage() {
   const { t } = useTranslation();
   const { tripId = '' } = useParams();
+  // One route for both tabs (`/trips/:id` and `/trips/:id/lists`): switching tabs keeps this page,
+  // the header and the tab links mounted, so focus stays on the tab the user activated.
+  const view: TripView = useMatch('/trips/:tripId/lists') ? 'lists' : 'schedule';
   const query = useTripQuery(tripId);
 
   if (query.isPending) return <LoadingState />;
@@ -62,10 +69,30 @@ export function TripPage() {
     );
   }
 
-  return <TripPlanner trip={query.data.trip} activities={query.data.activities} />;
+  const { trip, activities } = query.data;
+  return (
+    <>
+      <h2 className="sr-only">{trip.name}</h2>
+      <TripHeaderControls
+        trip={trip}
+        tabs={<TripTabs tripId={trip.id} />}
+        // Switching trips keeps the current tab.
+        tripPath={(id) => tripViewPath(id, view)}
+        // The timetable export; the lists tab has its own "ייצוא" on the page (LIST-5).
+        exportAction={
+          view === 'schedule' ? <ExportButton trip={trip} activities={activities} /> : undefined
+        }
+      />
+      {view === 'lists' ? (
+        <ListsPage trip={trip} />
+      ) : (
+        <TripPlanner trip={trip} activities={activities} />
+      )}
+    </>
+  );
 }
 
-/** The loaded trip: header controls, bank and timetable sharing one set of activity dialogs. */
+/** The timetable tab: bank and timetable sharing one set of activity dialogs. */
 function TripPlanner({ trip, activities }: { trip: Trip; activities: Activity[] }) {
   const { t } = useTranslation();
   const headingId = useId();
@@ -77,11 +104,6 @@ function TripPlanner({ trip, activities }: { trip: Trip; activities: Activity[] 
   const bankCount = useMemo(() => activities.filter(isInBank).length, [activities]);
   return (
     <>
-      <h2 className="sr-only">{trip.name}</h2>
-      <TripHeaderControls
-        trip={trip}
-        exportAction={<ExportButton trip={trip} activities={activities} />}
-      />
       {/* Drag between bank and timetable (FR-5.1–5.4): both must render inside the drag root. */}
       <TimetableDragRoot
         trip={trip}
