@@ -127,6 +127,26 @@ const TP_KINDS: Readonly<Record<string, AppErrorKind>> = {
 const TP_MESSAGE = /^TP_[A-Z_]+$/;
 
 /**
+ * Trip-list check constraints (LIST-2, 23514 from plain writes) → the field reason the list
+ * forms show, the same words as the `import_trip_lists` TP_VALIDATION details. Activity
+ * constraints keep their constraint name as the reason.
+ */
+const LIST_CHECK_REASONS: Readonly<Record<string, string>> = {
+  trip_lists_title_valid: 'title',
+  trip_lists_kind_valid: 'kind',
+  trip_lists_color_format: 'color',
+  trip_lists_position_range: 'position',
+  trip_list_items_text_valid: 'text',
+  trip_list_items_position_range: 'position',
+};
+
+/** Trip-list foreign keys (23503): the parent that does not exist. */
+const LIST_FK_REASONS: Readonly<Record<string, string>> = {
+  trip_lists_trip_id_fkey: 'trip',
+  trip_list_items_list_id_fkey: 'list',
+};
+
+/**
  * SQLSTATEs after which the transaction was rolled back and a retry may succeed:
  * class 08 connection, 40 transaction rollback (40001 serialization, 40P01 deadlock),
  * 53 insufficient resources, 55P03 lock_timeout, class 57 operator intervention (57014
@@ -213,13 +233,16 @@ export function fromDbError(error: DbErrorLike, status?: number | null): AppErro
       const constraint = constraintName(message);
       // Crossing midnight is out_of_range in the domain (DEC-014).
       const kind = constraint === 'activities_within_day' ? 'out_of_range' : 'validation';
-      return new AppError(kind, { ...withCode, reason: constraint });
+      const reason = constraint === null ? null : (LIST_CHECK_REASONS[constraint] ?? constraint);
+      return new AppError(kind, { ...withCode, reason });
     }
     if (code === '23502') {
       return new AppError('validation', { ...withCode, reason: columnName(message) });
     }
     if (code === '23503') {
-      return new AppError('not_found', { ...withCode, reason: constraintName(message) });
+      const constraint = constraintName(message);
+      const reason = constraint === null ? null : (LIST_FK_REASONS[constraint] ?? constraint);
+      return new AppError('not_found', { ...withCode, reason });
     }
     if (code.startsWith('22')) {
       // Data exceptions: malformed uuid/number/date (22P02, 22007, 22008), out of range (22003)…

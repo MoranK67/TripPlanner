@@ -68,6 +68,12 @@ describe('fromDbError — TP_* business errors (DB error contract)', () => {
     ['TP_VALIDATION', 'P0001', 'item:3:name', 'validation'],
     ['TP_VALIDATION', 'P0001', 'end_not_after_start', 'validation'],
     ['TP_NOT_FOUND', 'P0001', 'activity', 'not_found'],
+    // LIST-2
+    ['TP_LIMIT', 'P0001', 'too_many_lists', 'validation'],
+    ['TP_LIMIT', 'P0001', 'too_many_list_items', 'validation'],
+    ['TP_LIMIT', 'P0001', 'list:2:too_many_items', 'validation'],
+    ['TP_VALIDATION', 'P0001', 'list:1:item:3:text', 'validation'],
+    ['TP_NOT_FOUND', 'P0001', 'list', 'not_found'],
     // Legacy SQLSTATE from before the hardening migration: still mapped by message.
     ['TP_NOT_FOUND', 'P0002', 'trip', 'not_found'],
   ])('%s (%s, %s) → %s', (message, code, details, kind) => {
@@ -126,6 +132,38 @@ describe('fromDbError — plain write SQLSTATEs', () => {
     });
     expect(error.kind).toBe('out_of_range');
     expect(error.reason).toBe('activities_within_day');
+  });
+
+  it.each([
+    ['trip_lists_title_valid', 'title'],
+    ['trip_lists_kind_valid', 'kind'],
+    ['trip_lists_color_format', 'color'],
+    ['trip_lists_position_range', 'position'],
+    ['trip_list_items_text_valid', 'text'],
+    ['trip_list_items_position_range', 'position'],
+  ])('23514 %s (LIST-2) → validation, reason %s', (constraint, reason) => {
+    const error = fromDbError({
+      code: '23514',
+      message: `new row for relation "trip_lists" violates check constraint "${constraint}"`,
+    });
+    expect(error.kind).toBe('validation');
+    expect(error.reason).toBe(reason);
+  });
+
+  it.each([
+    ['trip_lists_trip_id_fkey', 'trip'],
+    ['trip_list_items_list_id_fkey', 'list'],
+  ])('23503 %s (LIST-2) → not_found, reason %s', (constraint, reason) => {
+    const error = fromDbError({
+      code: '23503',
+      message: `insert violates foreign key constraint "${constraint}"`,
+    });
+    expect(error.kind).toBe('not_found');
+    expect(error.reason).toBe(reason);
+  });
+
+  it('23503 without a recognizable constraint → not_found, no reason', () => {
+    expect(fromDbError({ code: '23503', message: 'fk failed' }).reason).toBeNull();
   });
 
   it('23514 without a recognizable constraint → validation, no reason', () => {

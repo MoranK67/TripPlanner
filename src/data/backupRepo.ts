@@ -7,26 +7,41 @@
 // back, so nothing was stored and running it again cannot duplicate trips. A network error or
 // timeout may hide a commit, so it is reported with `retryable: false` — the UI must tell the
 // user to check the trips list before importing again.
+//
+// Lists (LIST-6): import_trips does not take lists, so after it commits, each trip's lists are
+// restored with one `import_trip_lists` call per trip (atomic per trip). That step is NOT atomic
+// with the trips: a failure there leaves the trip without (some of) its lists. Such failures do
+// not reject `importAll` (the trips are stored, so a rejection would invite a duplicate import);
+// they are returned in `listFailures`.
 
-import type { BackupTrip, TripWithActivities } from '@/domain';
-import { AppError, type AppErrorLocation } from './errors';
+import type { BackupSourceTrip, BackupTrip } from '@/domain';
+import { AppError, toAppError, type AppErrorLocation } from './errors';
 import { runDb, safeClientGetter } from './execute';
 import {
+  importedListsFromJson,
+  importListsFromInputs,
+  tripListWithItemsFromRow,
+} from './listMapping';
+import { toListImportError } from './listsRepo';
+import {
+  importedTripIdsFromJson,
   importTripsCountsFromJson,
   importTripsFromBackup,
   tripWithActivitiesFromRow,
   type ImportTripsCounts,
+  type ListRestoreFailure,
 } from './mapping';
 import { getSupabase, type TypedSupabaseClient } from './supabaseClient';
 import { assertBackupTrips } from './validation';
 
 export interface BackupRepo {
   /**
-   * All of the user's trips with all their activities, for a backup file (FR-8.2). One request,
-   * so every trip comes from the same snapshot. Trips are sorted like `tripsRepo.list`; each
-   * trip's activities by bank position (`toBackupTrip` puts them in file order).
+   * All of the user's trips with all their activities and lists, for a backup file (FR-8.2,
+   * LIST-6). One request, so every trip comes from the same snapshot. Trips are sorted like
+   * `tripsRepo.list`; each trip's activities by bank position, lists and items by position
+   * (`toBackupTrip` puts them in file order).
    */
-  exportAll(): Promise<TripWithActivities[]>;
+  exportAll(): Promise<BackupSourceTrip[]>;
   /**
    * Creates every trip of a parsed backup (`parseBackup(...).trips`) with its activities, in one
    * transaction: either everything is stored or nothing is. Never touches existing trips.
@@ -40,7 +55,13 @@ export interface BackupRepo {
    *   - conflict_overlap ('overlap') / out_of_range ('outside_trip_window'), activity location;
    *   - network (reason 'timeout' after the 15 s deadline), retryable false — see above;
    *   - auth_expired, unknown as for any request.
-   * Validation errors are also raised before the request by the same rules (`assertBackupTrips`).
+   * Validation errors are also raised before the request by the same rules (`assertBackupTrips`;
+   * a bad list gives reason 'lists' with the trip location).
+   *
+   * Lists (LIST-6): after the trips are stored, each trip's lists are added with
+   * `import_trip_lists`, trip by trip. The result counts them (`lists`, `listItems`); a trip whose
+   * lists failed is reported in `listFailures` (its trip and activities are stored) and the
+   * other trips still get theirs. The promise only rejects for errors of the trips step.
    */
   importAll(trips: readonly BackupTrip[]): Promise<ImportTripsCounts>;
 }
@@ -113,13 +134,18 @@ export function createBackupRepo(getClient: () => TypedSupabaseClient): BackupRe
       const rows = await runDb(db, () =>
         db
           .from('trips')
-          .select('*, activities(*)')
+          .select('*, activities(*), trip_lists(*, trip_list_items(*))')
           .order('start_date', { ascending: true })
           .order('start_minute', { ascending: true })
           .order('name', { ascending: true })
-          .order('bank_position', { referencedTable: 'activities', ascending: true }),
+          .order('bank_position', { referencedTable: 'activities', ascending: true })
+          .order('position', { referencedTable: 'trip_lists', ascending: true })
+          .order('position', { referencedTable: 'trip_lists.trip_list_items', ascending: true }),
       );
-      return (rows ?? []).map(tripWithActivitiesFromRow);
+      return (rows ?? []).map(({ trip_lists: lists, ...row }) => ({
+        ...tripWithActivitiesFromRow(row),
+        lists: lists.map(tripListWithItemsFromRow),
+      }));
     },
 
     async importAll(trips) {
@@ -131,7 +157,40 @@ export function createBackupRepo(getClient: () => TypedSupabaseClient): BackupRe
           throw error instanceof AppError ? toImportError(error) : error;
         },
       );
-      return importTripsCountsFromJson(json);
+      const counts = importTripsCountsFromJson(json);
+      const tripIds = importedTripIdsFromJson(json);
+
+      let lists = 0;
+      let listItems = 0;
+      const listFailures: ListRestoreFailure[] = [];
+      for (const [tripIndex, trip] of trips.entries()) {
+        if (!trip.lists || trip.lists.length === 0) continue;
+        const tripId = tripIds[tripIndex];
+        if (tripId === undefined) {
+          // The server returned fewer trips than sent: report it rather than drop the lists.
+          const error = new AppError('unknown', { reason: 'invalid_response', cause: json });
+          listFailures.push({ tripIndex, tripId: '', error });
+          continue;
+        }
+        const payload = importListsFromInputs(trip.lists);
+        try {
+          const result = await runDb(db, () =>
+            db.rpc('import_trip_lists', { trip_id: tripId, lists: payload }),
+          );
+          const created = importedListsFromJson(result);
+          lists += created.length;
+          listItems += created.reduce((sum, entry) => sum + entry.itemCount, 0);
+        } catch (error) {
+          const appError = error instanceof AppError ? toListImportError(error) : toAppError(error);
+          // A network error may hide a commit: never offer a blind retry.
+          const reported =
+            appError.kind === 'network' && appError.retryable
+              ? withChanges(appError, { retryable: false })
+              : appError;
+          listFailures.push({ tripIndex, tripId, error: reported });
+        }
+      }
+      return { ...counts, lists, listItems, listFailures };
     },
   };
 }

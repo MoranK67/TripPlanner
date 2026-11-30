@@ -113,7 +113,7 @@ export function safeClientGetter(getClient: () => TypedSupabaseClient): () => Ty
 export async function runDbRequired<R extends DbResult<unknown>>(
   client: TypedSupabaseClient,
   request: () => PromiseLike<R>,
-  notFoundReason: 'trip' | 'activity',
+  notFoundReason: 'trip' | 'activity' | 'list' | 'list_item',
 ): Promise<NonNullable<R['data']>> {
   const data = await runDb(client, request);
   if (data === null || data === undefined) {

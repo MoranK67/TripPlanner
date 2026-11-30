@@ -18,6 +18,17 @@ import {
   normalizeTag,
   validateTag,
   validateTripWindow,
+  isListKind,
+  MAX_ITEMS_PER_LIST,
+  MAX_LISTS_PER_TRIP,
+  normalizeListText,
+  validateListItemText,
+  validateListTitle,
+  type TripListImportInput,
+  type TripListInput,
+  type TripListItemInput,
+  type TripListItemPatch,
+  type TripListPatch,
   type ActivityInput,
   type ActivityPatch,
   type BackupTrip,
@@ -82,6 +93,7 @@ export function assertPlacementTarget(target: Placement): void {
  *   per trip: 'name', TripWindowError, 'color_cursor' — location { tripIndex, null };
  *   per activity: 'name', 'duration_minutes', 'color', 'scheduled_date', 'start_minute' —
  *   location { tripIndex, activityIndex }.
+ * per trip lists (LIST-6): any problem → 'lists' — location { tripIndex, null }.
  * Placements are only checked for well-formedness; window and overlap are the RPC's job
  * (`parseBackup` has already sent bad placements to the bank).
  */
@@ -98,6 +110,16 @@ export function assertBackupTrips(trips: readonly BackupTrip[]): void {
     if (windowError !== null) fail(windowError, tripAt);
     if (!Number.isInteger(trip.colorCursor) || trip.colorCursor < 0) fail('color_cursor', tripAt);
 
+    // LIST-6: `parseBackup` has already cleaned the lists; anything still unusable is reported
+    // as 'lists' on the trip, before any request.
+    if (trip.lists && trip.lists.length > 0) {
+      try {
+        assertImportLists(trip.lists);
+      } catch {
+        fail('lists', tripAt);
+      }
+    }
+
     trip.activities.forEach((activity, activityIndex) => {
       const at = { tripIndex, activityIndex };
       const error = activityFieldError(activity);
@@ -106,6 +128,63 @@ export function assertBackupTrips(trips: readonly BackupTrip[]): void {
         if (!isIsoDate(activity.placement.date)) fail('scheduled_date', at);
         if (!isValidStartMinute(activity.placement.startMinute)) fail('start_minute', at);
       }
+    });
+  });
+}
+
+// --- Trip lists (LIST-3) ----------------------------------------------------------------------
+// Reasons match the DB: plain writes report the field ('title', 'kind', 'color', 'text', see the
+// 23514 mapping in errors.ts); `import_trip_lists` reports 'lists', 'too_many_lists',
+// 'list:<n>:title|kind|color|too_many_items' and 'list:<n>:item:<m>:text' (1-based).
+
+function listFieldError(fields: TripListPatch): string | null {
+  if (fields.title !== undefined && validateListTitle(normalizeListText(fields.title)) !== null) {
+    return 'title';
+  }
+  if (fields.kind !== undefined && !isListKind(fields.kind)) return 'kind';
+  if (fields.color !== undefined && !isHexColor(fields.color)) return 'color';
+  return null;
+}
+
+function itemFieldError(fields: TripListItemPatch): string | null {
+  if (fields.text !== undefined && validateListItemText(normalizeListText(fields.text)) !== null) {
+    return 'text';
+  }
+  return null;
+}
+
+export function assertListPatch(patch: TripListPatch): void {
+  const error = listFieldError(patch);
+  if (error !== null) fail(error);
+}
+
+export function assertListInput(input: TripListInput): void {
+  assertListPatch(input);
+}
+
+export function assertListItemPatch(patch: TripListItemPatch): void {
+  const error = itemFieldError(patch);
+  if (error !== null) fail(error);
+}
+
+export function assertListItemInput(input: TripListItemInput): void {
+  assertListItemPatch(input);
+}
+
+/**
+ * Pre-check of `import_trip_lists` (AI import, backup restore): 1..MAX_LISTS_PER_TRIP lists of at
+ * most MAX_ITEMS_PER_LIST valid items. The trip's existing lists are counted by the RPC only.
+ */
+export function assertImportLists(lists: readonly TripListImportInput[]): void {
+  if (lists.length === 0) fail('lists');
+  if (lists.length > MAX_LISTS_PER_TRIP) fail('too_many_lists');
+  lists.forEach((list, index) => {
+    const at = `list:${index + 1}`;
+    const error = listFieldError(list);
+    if (error !== null) fail(`${at}:${error}`);
+    if (list.items.length > MAX_ITEMS_PER_LIST) fail(`${at}:too_many_items`);
+    list.items.forEach((item, itemIndex) => {
+      if (itemFieldError(item) !== null) fail(`${at}:item:${itemIndex + 1}:text`);
     });
   });
 }

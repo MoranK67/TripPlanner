@@ -1,4 +1,5 @@
 // Test-only DB row factories.
+import type { TripListItemRow, TripListRow } from '../listMapping';
 import type { ActivityRow, ImportActivitiesRow, TripRow } from '../mapping';
 
 export function tripRow(overrides: Partial<TripRow> = {}): TripRow {
@@ -46,6 +47,36 @@ export function importActivitiesRow(
     bank_reason: null,
     conflict_activity_id: null,
     conflict_item: null,
+    ...overrides,
+  };
+}
+
+/** A `trip_lists` row (LIST-2): a to-do list of trip-1. */
+export function tripListRow(overrides: Partial<TripListRow> = {}): TripListRow {
+  return {
+    id: 'list-1',
+    trip_id: 'trip-1',
+    title: 'משימות',
+    kind: 'todo',
+    color: '#FFD6E0',
+    checkable: true,
+    position: 1,
+    created_at: '2026-04-01T10:00:00Z',
+    updated_at: '2026-04-01T10:00:00Z',
+    ...overrides,
+  };
+}
+
+/** A `trip_list_items` row (LIST-2) of list-1. */
+export function tripListItemRow(overrides: Partial<TripListItemRow> = {}): TripListItemRow {
+  return {
+    id: 'item-1',
+    list_id: 'list-1',
+    text: 'דרכון',
+    checked: false,
+    position: 1,
+    created_at: '2026-04-01T10:00:00Z',
+    updated_at: '2026-04-01T10:00:00Z',
     ...overrides,
   };
 }

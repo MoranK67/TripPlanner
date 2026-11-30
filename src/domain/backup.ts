@@ -18,18 +18,23 @@
 //
 // --- App backup (serializeBackup) -------------------------------------------------------------
 // {
-//   "format": "trip-planner-backup", "version": 2, "exportedAt": "<ISO timestamp>",
+//   "format": "trip-planner-backup", "version": 3, "exportedAt": "<ISO timestamp>",
 //   "trips": [{
 //     "name": string,
 //     "window": { "startDate", "startMinute", "endDate", "endMinute" },
 //     "colorCursor": 0..9,
 //     "activities": [{ "name": string, "durationMinutes": number, "color": "#RRGGBB",
 //                      "placement": { "date": "YYYY-MM-DD", "startMinute": number } | null,
-//                      "tag": string | null }]
+//                      "tag": string | null }],
+//     "lists": [{ "title": string, "kind": "todo" | "packing" | "notes", "color": "#RRGGBB",
+//                 "checkable": boolean,
+//                 "items": [{ "text": string, "checked": boolean }] }]     (optional)
 //   }]
 // }
 // Version 2 (FEAT-2) added `tag`. Version 1 files (no tags) are still read; their activities get
 // `tag: null`. A version-2 activity without the `tag` key also gets `null`.
+// Version 3 (LIST-6) added the optional `lists` of a trip, written only when the trip has lists;
+// items are in display order (unchecked first). Older files have no lists and still restore.
 // No ids: an import always creates new rows. Placed activities come first (timetable order),
 // then the bank in bank order; bank order is the order of the unplaced entries.
 //
@@ -43,6 +48,11 @@
 //   - a placement that is malformed, outside the trip window or overlaps an earlier activity
 //     sends the activity to the bank (the same thing the app does when a window edit or a longer
 //     duration no longer fits, FR-2.6 / FR-3.6), so no activity is lost to a placement problem.
+//   - lists (version 3): a list that is not an object, has an unknown kind or an unusable title
+//     is skipped; an invalid colour is replaced by a palette colour; an item that is not an
+//     object or has unusable text is skipped; lists beyond MAX_LISTS_PER_TRIP and items beyond
+//     MAX_ITEMS_PER_LIST are dropped. These are reported in `listWarnings`, apart from
+//     `warnings`, so the activity warning codes stay unchanged.
 // The UI shows the warnings in its preview before anything is written.
 
 import {
@@ -62,6 +72,19 @@ import {
   normalizeHexColor,
   paletteColorAt,
 } from './guards';
+import {
+  defaultCheckable,
+  isListKind,
+  MAX_ITEMS_PER_LIST,
+  MAX_LISTS_PER_TRIP,
+  normalizeListText,
+  orderListItems,
+  orderLists,
+  validateListItemText,
+  validateListTitle,
+  type ListKind,
+  type TripListWithItems,
+} from './lists';
 import { canPlace, validateTripWindow } from './placement';
 import { normalizeTag, validateTag } from './tags';
 import { compareDates } from './time';
@@ -75,10 +98,10 @@ import type {
 } from './types';
 
 export const APP_BACKUP_FORMAT = 'trip-planner-backup';
-/** Version written by `createBackupFile`. 2 = with tags (FEAT-2). */
-export const APP_BACKUP_VERSION = 2;
-/** App backup versions `parseBackup` reads (1 = before tags). */
-export const APP_BACKUP_READABLE_VERSIONS: readonly number[] = [1, 2];
+/** Version written by `createBackupFile`. 2 = with tags (FEAT-2), 3 = with lists (LIST-6). */
+export const APP_BACKUP_VERSION = 3;
+/** App backup versions `parseBackup` reads (1 = before tags, 2 = before lists). */
+export const APP_BACKUP_READABLE_VERSIONS: readonly number[] = [1, 2, 3];
 export const PROTOTYPE_BACKUP_FORMAT = 'trip-planner-prototype-backup';
 export const PROTOTYPE_BACKUP_VERSION = 1;
 
@@ -101,7 +124,34 @@ export interface BackupTrip {
   /** 0..PALETTE_SIZE-1. */
   colorCursor: number;
   activities: BackupActivity[];
+  /**
+   * The trip's lists in page order (LIST-6, version 3), at most MAX_LISTS_PER_TRIP. Missing when
+   * the trip has none (older files, or no lists).
+   */
+  lists?: BackupList[];
 }
+
+/** An item of a list in a backup (LIST-6). */
+export interface BackupListItem {
+  /** Normalized, valid item text. */
+  text: string;
+  checked: boolean;
+}
+
+/** A trip list in a backup (LIST-6). Items in display order; positions are not kept. */
+export interface BackupList {
+  /** Normalized, valid title. */
+  title: string;
+  kind: ListKind;
+  /** Upper-case `#RRGGBB`. */
+  color: HexColor;
+  checkable: boolean;
+  /** At most MAX_ITEMS_PER_LIST. */
+  items: BackupListItem[];
+}
+
+/** A stored trip as read for a backup: its activities and, from version 3, its lists. */
+export type BackupSourceTrip = TripWithActivities & { lists?: readonly TripListWithItems[] };
 
 /** Our own backup file (FR-8.2), exactly as serialised. */
 export interface AppBackupFile {
@@ -156,6 +206,36 @@ export type BackupWarningCode =
   /** Activity kept in the bank: it overlaps an activity placed earlier in the file. */
   | 'placement_overlap';
 
+/** A contained problem in a trip's lists (version 3). The UI maps every code to a message. */
+export type BackupListWarningCode =
+  /** The trip's `lists` is not an array; the trip is kept without lists. */
+  | 'lists_invalid'
+  /** List skipped: not an object, unknown kind, or its items are not a list. */
+  | 'list_invalid'
+  /** List skipped: title missing, blank, too long or with control characters. */
+  | 'list_title_invalid'
+  /** List kept with a palette colour instead of its invalid colour. */
+  | 'list_color_replaced'
+  /** Item skipped: not an object, or text missing, blank, too long or with control characters. */
+  | 'list_item_invalid'
+  /** Lists beyond MAX_LISTS_PER_TRIP were dropped (reported once per trip). */
+  | 'lists_truncated'
+  /** Items beyond MAX_ITEMS_PER_LIST were dropped (reported once per list). */
+  | 'list_items_truncated';
+
+export interface BackupListWarning {
+  code: BackupListWarningCode;
+  /** 0-based index of the trip in the file. */
+  tripIndex: number;
+  tripName: string | null;
+  /** 0-based index of the list in the trip's `lists`; `null` for trip-level warnings. */
+  listIndex: number | null;
+  /** The list's title if the file has one as text. */
+  listTitle: string | null;
+  /** 0-based index of the item in the list; `null` for list-level warnings. */
+  itemIndex: number | null;
+}
+
 export interface BackupWarning {
   code: BackupWarningCode;
   /** 0-based index of the trip in the file. */
@@ -177,7 +257,12 @@ export type BackupParseResult =
       trips: BackupTrip[];
       /** Total activities over all trips. */
       activityCount: number;
+      /** Total lists / list items over all trips (LIST-6; 0 for older files). */
+      listCount: number;
+      listItemCount: number;
       warnings: BackupWarning[];
+      /** Problems in the trips' lists (LIST-6), see `BackupListWarningCode`. */
+      listWarnings: BackupListWarning[];
     }
   | {
       ok: false;
@@ -203,6 +288,8 @@ interface TripCandidate {
   endMinute: unknown;
   colorCursor: unknown;
   activities: unknown;
+  /** Raw `lists` (app format only; `undefined` = none). */
+  lists: unknown;
   /** Maps one raw activity of this format to the neutral view (`null` = not an object). */
   readActivity: (raw: unknown) => ActivityCandidate | null;
 }
@@ -244,6 +331,7 @@ function readPrototypeTrip(raw: JsonRecord): TripCandidate {
     endMinute: slotToMinute(raw.endSlot),
     colorCursor: raw.colorIdx,
     activities: raw.items,
+    lists: undefined,
     readActivity: readPrototypeActivity,
   };
 }
@@ -275,6 +363,7 @@ function readAppTrip(raw: JsonRecord): TripCandidate {
     endMinute: window.endMinute,
     colorCursor: raw.colorCursor,
     activities: raw.activities,
+    lists: raw.lists,
     readActivity: readAppActivity,
   };
 }
@@ -314,6 +403,7 @@ function validateTrip(
   candidate: TripCandidate,
   tripIndex: number,
   warnings: BackupWarning[],
+  listWarnings: BackupListWarning[],
 ): BackupTrip | null {
   const tripName = textOrNull(candidate.name);
   const warn = (code: BackupWarningCode, activityIndex: number | null = null, name?: unknown) =>
@@ -403,12 +493,99 @@ function validateTrip(
     activities.push({ name, durationMinutes, color, placement, tag });
   });
 
-  return {
+  const trip: BackupTrip = {
     name: tripName,
     window,
     colorCursor: normalizeColorCursor(candidate.colorCursor),
     activities,
   };
+  const lists = validateLists(candidate.lists, tripIndex, tripName, listWarnings);
+  if (lists.length > 0) trip.lists = lists;
+  return trip;
+}
+
+/** Validates a trip's raw `lists` (LIST-6); see the validation policy in the module header. */
+function validateLists(
+  raw: unknown,
+  tripIndex: number,
+  tripName: string,
+  listWarnings: BackupListWarning[],
+): BackupList[] {
+  const warn = (
+    code: BackupListWarningCode,
+    listIndex: number | null = null,
+    listTitle: unknown = null,
+    itemIndex: number | null = null,
+  ) =>
+    listWarnings.push({
+      code,
+      tripIndex,
+      tripName,
+      listIndex,
+      listTitle: textOrNull(listTitle),
+      itemIndex,
+    });
+
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    warn('lists_invalid');
+    return [];
+  }
+  const lists: BackupList[] = [];
+  let listsTruncated = false;
+  raw.forEach((rawList: unknown, listIndex) => {
+    if (!isRecord(rawList)) {
+      warn('list_invalid', listIndex);
+      return;
+    }
+    const rawTitle = rawList.title;
+    const title = typeof rawTitle === 'string' ? normalizeListText(rawTitle) : '';
+    if (validateListTitle(title) !== null) {
+      warn('list_title_invalid', listIndex, rawTitle);
+      return;
+    }
+    const kind = rawList.kind;
+    const rawItems = rawList.items ?? [];
+    if (!isListKind(kind) || !Array.isArray(rawItems)) {
+      warn('list_invalid', listIndex, title);
+      return;
+    }
+    if (lists.length >= MAX_LISTS_PER_TRIP) {
+      if (!listsTruncated) warn('lists_truncated', listIndex, title);
+      listsTruncated = true;
+      return;
+    }
+    let color: HexColor;
+    if (typeof rawList.color === 'string' && isHexColor(rawList.color)) {
+      color = normalizeHexColor(rawList.color);
+    } else {
+      color = paletteColorAt(lists.length);
+      warn('list_color_replaced', listIndex, title);
+    }
+    const checkable =
+      typeof rawList.checkable === 'boolean' ? rawList.checkable : defaultCheckable(kind);
+
+    const items: BackupListItem[] = [];
+    let itemsTruncated = false;
+    rawItems.forEach((rawItem: unknown, itemIndex) => {
+      const text =
+        isRecord(rawItem) && typeof rawItem.text === 'string'
+          ? normalizeListText(rawItem.text)
+          : '';
+      if (validateListItemText(text) !== null) {
+        warn('list_item_invalid', listIndex, title, itemIndex);
+        return;
+      }
+      if (items.length >= MAX_ITEMS_PER_LIST) {
+        if (!itemsTruncated) warn('list_items_truncated', listIndex, title, itemIndex);
+        itemsTruncated = true;
+        return;
+      }
+      items.push({ text, checked: isRecord(rawItem) && rawItem.checked === true });
+    });
+    lists.push({ title, kind, color, checkable, items });
+  });
+  return lists;
 }
 
 function failure(error: BackupParseError, warnings: BackupWarning[] = []): BackupParseResult {
@@ -455,6 +632,7 @@ export function parseBackup(text: string): BackupParseResult {
   if (rawTrips.length === 0) return failure('no_trips');
 
   const warnings: BackupWarning[] = [];
+  const listWarnings: BackupListWarning[] = [];
   const trips: BackupTrip[] = [];
   rawTrips.forEach((raw: unknown, tripIndex) => {
     if (!isRecord(raw)) {
@@ -467,7 +645,7 @@ export function parseBackup(text: string): BackupParseResult {
       });
       return;
     }
-    const trip = validateTrip(readTrip(raw), tripIndex, warnings);
+    const trip = validateTrip(readTrip(raw), tripIndex, warnings, listWarnings);
     if (trip) trips.push(trip);
   });
 
@@ -475,6 +653,7 @@ export function parseBackup(text: string): BackupParseResult {
   if (trips.length > MAX_BACKUP_TRIPS) return failure('too_many_trips');
   const activityCount = trips.reduce((sum, trip) => sum + trip.activities.length, 0);
   if (activityCount > MAX_BACKUP_ACTIVITIES) return failure('too_many_activities');
+  const allLists = trips.flatMap((trip) => trip.lists ?? []);
 
   return {
     ok: true,
@@ -483,7 +662,10 @@ export function parseBackup(text: string): BackupParseResult {
     exportedAt: textOrNull(data.exportedAt),
     trips,
     activityCount,
+    listCount: allLists.length,
+    listItemCount: allLists.reduce((sum, list) => sum + list.items.length, 0),
     warnings,
+    listWarnings,
   };
 }
 
@@ -491,9 +673,10 @@ export function parseBackup(text: string): BackupParseResult {
 
 /**
  * A stored trip in backup shape: placed activities first in timetable order, then the bank in
- * bank order (so the bank order survives an import that appends in file order).
+ * bank order (so the bank order survives an import that appends in file order). Lists (LIST-6)
+ * in page order with their items in display order; `lists` is left out when there are none.
  */
-export function toBackupTrip({ trip, activities }: TripWithActivities): BackupTrip {
+export function toBackupTrip({ trip, activities, lists }: BackupSourceTrip): BackupTrip {
   const placed = activities
     .filter(isPlaced)
     .sort(
@@ -502,7 +685,7 @@ export function toBackupTrip({ trip, activities }: TripWithActivities): BackupTr
         a.placement.startMinute - b.placement.startMinute,
     );
   const bank = activities.filter(isInBank).sort((a, b) => a.bankPosition - b.bankPosition);
-  return {
+  const backup: BackupTrip = {
     name: trip.name,
     window: { ...trip.window },
     colorCursor: normalizeColorCursor(trip.colorCursor),
@@ -516,11 +699,27 @@ export function toBackupTrip({ trip, activities }: TripWithActivities): BackupTr
       tag: normalizeTag(a.tag),
     })),
   };
+  if (lists && lists.length > 0) {
+    const ordered = orderLists(
+      lists.map((l) => ({ ...l, id: l.list.id, position: l.list.position })),
+    );
+    backup.lists = ordered.map(({ list, items }) => ({
+      title: list.title,
+      kind: list.kind,
+      color: normalizeHexColor(list.color),
+      checkable: list.checkable,
+      items: orderListItems(items, list.checkable).map((i) => ({
+        text: i.text,
+        checked: i.checked,
+      })),
+    }));
+  }
+  return backup;
 }
 
 /** Our backup file object (FR-8.2). `exportedAt` is passed in to keep the domain deterministic. */
 export function createBackupFile(
-  trips: readonly TripWithActivities[],
+  trips: readonly BackupSourceTrip[],
   exportedAt: Date,
 ): AppBackupFile {
   return {
@@ -532,7 +731,7 @@ export function createBackupFile(
 }
 
 /** Backup file text (pretty-printed JSON, readable by `parseBackup`). */
-export function serializeBackup(trips: readonly TripWithActivities[], exportedAt: Date): string {
+export function serializeBackup(trips: readonly BackupSourceTrip[], exportedAt: Date): string {
   return `${JSON.stringify(createBackupFile(trips, exportedAt), null, 2)}\n`;
 }
 

@@ -25,4 +25,6 @@ export {
 export { tripsRepo, type TripWindowUpdate, type TripsRepo } from './tripsRepo';
 export { activitiesRepo, type ActivitiesRepo, type ActivityUpdateResult } from './activitiesRepo';
 export { backupRepo, type BackupRepo } from './backupRepo';
-export type { ImportedActivity, ImportTripsCounts } from './mapping';
+export { listsRepo, type ListsRepo } from './listsRepo';
+export type { ImportedTripList } from './listMapping';
+export type { ImportedActivity, ImportTripsCounts, ListRestoreFailure } from './mapping';

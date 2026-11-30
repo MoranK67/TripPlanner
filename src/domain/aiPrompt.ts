@@ -4,8 +4,15 @@
 // the constants the parser and the DB use. FEAT-3 adds one variant per import type.
 
 import { ACTIVITY_NAME_MAX, MAX_IMPORT_ROWS, TAG_MAX } from './constants';
-import { dayBounds, formatWeekday, minuteLabel, tripDayCount, tripDays } from './time';
-import type { IsoDate, TripWindow } from './types';
+import {
+  dayBounds,
+  formatNumericDate,
+  formatWeekday,
+  minuteLabel,
+  tripDayCount,
+  tripDays,
+} from './time';
+import type { TripWindow } from './types';
 
 /**
  * What the user chose to import (FEAT-3). It only drives the AI prompt and the format hints; the
@@ -50,16 +57,14 @@ export const AI_PROMPT_EXAMPLES: Readonly<Record<ImportType, readonly string[]>>
 /** The `tags` examples (FEAT-2 name, kept for existing callers). */
 export const AI_PROMPT_EXAMPLE_LINES: readonly string[] = AI_PROMPT_EXAMPLES.tags;
 
-/** `2027-03-01` → `1.3.2027` (day.month.year, as Israelis write dates). */
-function formatDate(date: IsoDate): string {
-  const [y, m, d] = date.split('-').map(Number);
-  return `${d}.${m}.${y}`;
-}
-
-function describeDates(window: TripWindow): string {
+/**
+ * Hebrew date phrase for the AI prompts, e.g. `בתאריכים 1.3.2027–5.3.2027 (5 ימים)` or
+ * `בתאריך 31.12.2027 (יום אחד)`. Shared with the list prompt (LIST-8).
+ */
+export function describeTripDates(window: TripWindow): string {
   const days = tripDayCount(window);
-  if (days <= 1) return `בתאריך ${formatDate(window.startDate)} (יום אחד)`;
-  return `בתאריכים ${formatDate(window.startDate)}–${formatDate(window.endDate)} (${days} ימים)`;
+  if (days <= 1) return `בתאריך ${formatNumericDate(window.startDate)} (יום אחד)`;
+  return `בתאריכים ${formatNumericDate(window.startDate)}–${formatNumericDate(window.endDate)} (${days} ימים)`;
 }
 
 /**
@@ -73,7 +78,7 @@ function describeDays(window: TripWindow): string[] {
     const hours = bounds
       ? `${minuteLabel(bounds.startMinute)}–${minuteLabel(bounds.endMinute)}`
       : '';
-    return `- יום ${i + 1}: ${formatWeekday(date)} ${formatDate(date)}, ${hours}`;
+    return `- יום ${i + 1}: ${formatWeekday(date)} ${formatNumericDate(date)}, ${hours}`;
   });
 }
 
@@ -100,7 +105,7 @@ export function buildAiPrompt(trip: AiPromptTrip, type: ImportType = 'tags'): st
   const placement = type === 'placement';
   const days = tripDayCount(trip.window);
   return [
-    `אנחנו מתכננים טיול ל${destination}, ${describeDates(trip.window)}.`,
+    `אנחנו מתכננים טיול ל${destination}, ${describeTripDates(trip.window)}.`,
     placement
       ? 'בבקשה הכינו רשימה של אטרקציות ומקומות מומלצים ליעד הזה ושבצו אותן בלוח הזמנים של הטיול, בפורמט שאפשר להדביק כמו שהוא באפליקציה לתכנון הטיול.'
       : 'בבקשה הכינו רשימה של אטרקציות ומקומות מומלצים ליעד הזה, בפורמט שאפשר להדביק כמו שהוא באפליקציה לתכנון הטיול.',

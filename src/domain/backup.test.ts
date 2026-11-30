@@ -7,8 +7,20 @@ import {
   serializeBackup,
   toBackupTrip,
   type BackupParseResult,
+  type BackupSourceTrip,
 } from './backup';
-import { MAX_BACKUP_ACTIVITIES, MAX_BACKUP_TEXT_LENGTH, MAX_BACKUP_TRIPS } from './constants';
+import {
+  MAX_BACKUP_ACTIVITIES,
+  MAX_BACKUP_TEXT_LENGTH,
+  MAX_BACKUP_TRIPS,
+  PALETTE,
+} from './constants';
+import {
+  MAX_ITEMS_PER_LIST,
+  MAX_LISTS_PER_TRIP,
+  type TripList,
+  type TripListWithItems,
+} from './lists';
 import type { Activity, TripWithActivities } from './types';
 
 // --- Fixtures --------------------------------------------------------------------------------
@@ -99,7 +111,7 @@ describe('parseBackup — file level', () => {
     expect(parseBackup(text)).toMatchObject({ ok: false, error: 'unknown_format' });
   });
 
-  it.each([3, 0, '1', '2', null, undefined, 1.5])(
+  it.each([4, 0, '1', '3', null, undefined, 1.5])(
     'rejects app version %s as unsupported_version',
     (v) => {
       expect(parseBackup(appFile([appTrip()], { version: v }))).toMatchObject({
@@ -119,7 +131,7 @@ describe('parseBackup — file level', () => {
     },
   );
 
-  it.each([1, 2])('reads app version %s and reports it', (v) => {
+  it.each([1, 2, 3])('reads app version %s and reports it', (v) => {
     expect(expectOk(parseBackup(appFile([appTrip()], { version: v }))).version).toBe(v);
   });
 
@@ -679,7 +691,7 @@ describe('createBackupFile / serializeBackup', () => {
     const file = createBackupFile([stored], now);
     expect(file).toMatchObject({
       format: 'trip-planner-backup',
-      version: 2,
+      version: 3,
       exportedAt: '2026-11-14T08:30:00.000Z',
     });
     expect(file.trips).toHaveLength(1);
@@ -704,13 +716,219 @@ describe('createBackupFile / serializeBackup', () => {
       activities: stored.activities.map((a, i) => ({ ...a, tag: i % 2 === 0 ? 'מרכז' : null })),
     };
     const result = expectOk(parseBackup(serializeBackup([withTags], now)));
-    expect(result.version).toBe(2);
+    expect(result.version).toBe(3);
     expect(result.trips).toEqual([toBackupTrip(withTags)]);
     expect(result.trips[0]?.activities.filter((a) => a.tag === 'מרכז')).toHaveLength(3);
   });
 
   it('serialises an empty account (which parseBackup then reports as no_trips)', () => {
     expect(parseBackup(serializeBackup([], now))).toMatchObject({ ok: false, error: 'no_trips' });
+  });
+});
+
+// --- Lists (LIST-6, version 3) ------------------------------------------------------------------
+
+function storedList(
+  id: string,
+  position: number,
+  overrides: Partial<TripList> = {},
+  items: [string, boolean, number][] = [],
+): TripListWithItems {
+  return {
+    list: {
+      id,
+      tripId: 't',
+      title: `רשימה ${id}`,
+      kind: 'todo',
+      color: '#cde5ff',
+      checkable: true,
+      position,
+      ...overrides,
+    },
+    items: items.map(([text, checked, itemPosition], i) => ({
+      id: `${id}-${i}`,
+      listId: id,
+      text,
+      checked,
+      position: itemPosition,
+    })),
+  };
+}
+
+function appList(overrides: Record<string, unknown> = {}) {
+  return {
+    title: 'ציוד',
+    kind: 'packing',
+    color: '#CDE5FF',
+    checkable: true,
+    items: [{ text: 'מטען', checked: false }],
+    ...overrides,
+  };
+}
+
+function listWarningCodes(result: BackupParseResult) {
+  return result.ok ? result.listWarnings.map((w) => w.code) : [];
+}
+
+describe('backup lists (LIST-6)', () => {
+  const now = new Date('2026-11-14T08:30:00.000Z');
+
+  it('toBackupTrip: lists in page order, items in display order, no ids', () => {
+    const source: BackupSourceTrip = {
+      ...stored,
+      lists: [
+        storedList('b', 2, { kind: 'notes', checkable: false }, [['הערה', true, 1]]),
+        storedList('a', 1, {}, [
+          ['נבדק', true, 1],
+          ['שני', false, 3],
+          ['ראשון', false, 2],
+        ]),
+      ],
+    };
+    expect(toBackupTrip(source).lists).toEqual([
+      {
+        title: 'רשימה a',
+        kind: 'todo',
+        color: '#CDE5FF',
+        checkable: true,
+        items: [
+          { text: 'ראשון', checked: false },
+          { text: 'שני', checked: false },
+          { text: 'נבדק', checked: true },
+        ],
+      },
+      {
+        title: 'רשימה b',
+        kind: 'notes',
+        color: '#CDE5FF',
+        checkable: false,
+        items: [{ text: 'הערה', checked: true }],
+      },
+    ]);
+  });
+
+  it('toBackupTrip: no lists key for a trip without lists', () => {
+    expect(toBackupTrip(stored)).not.toHaveProperty('lists');
+    expect(toBackupTrip({ ...stored, lists: [] })).not.toHaveProperty('lists');
+  });
+
+  it('round-trips lists through serializeBackup / parseBackup', () => {
+    const source: BackupSourceTrip = {
+      ...stored,
+      lists: [storedList('a', 1, {}, [['x', true, 1]]), storedList('b', 2, { kind: 'packing' })],
+    };
+    const result = expectOk(parseBackup(serializeBackup([source, stored], now)));
+    expect(result.version).toBe(3);
+    expect(result.trips).toEqual([toBackupTrip(source), toBackupTrip(stored)]);
+    expect(result).toMatchObject({ listCount: 2, listItemCount: 1, listWarnings: [] });
+  });
+
+  it('older files and trips without lists have none', () => {
+    const result = expectOk(parseBackup(appFile([appTrip()], { version: 2 })));
+    expect(result.trips[0]).not.toHaveProperty('lists');
+    expect(result).toMatchObject({ listCount: 0, listItemCount: 0, listWarnings: [] });
+    const proto = expectOk(parseBackup(protoFile([protoTrip({ lists: [appList()] })])));
+    expect(proto.trips[0]).not.toHaveProperty('lists');
+  });
+
+  it('normalizes text and fills defaults', () => {
+    const lists = [
+      appList({ title: '  ציוד   לטיול ', color: '#cde5ff', checkable: undefined }),
+      appList({ kind: 'notes', checkable: 'yes', items: undefined }),
+    ];
+    const result = expectOk(parseBackup(appFile([appTrip({ lists })], { version: 3 })));
+    expect(result.trips[0]?.lists).toEqual([
+      {
+        title: 'ציוד לטיול',
+        kind: 'packing',
+        color: '#CDE5FF',
+        checkable: true,
+        items: [{ text: 'מטען', checked: false }],
+      },
+      { title: 'ציוד', kind: 'notes', color: '#CDE5FF', checkable: false, items: [] },
+    ]);
+  });
+
+  it('skips unusable lists and items with warnings, keeps the rest', () => {
+    const lists = [
+      'nope',
+      appList({ title: ' ' }),
+      appList({ title: 7 }),
+      appList({ kind: 'shopping' }),
+      appList({ items: 'x' }),
+      appList({ color: 'red' }),
+      appList({
+        items: [
+          { text: 'ok', checked: true },
+          'bad',
+          { text: '' },
+          { text: 'y'.repeat(301) },
+          { text: `a${String.fromCharCode(9)}b` },
+          { text: 'z', checked: 'yes' },
+        ],
+      }),
+    ];
+    const result = expectOk(parseBackup(appFile([appTrip({ lists })], { version: 3 })));
+    expect(listWarningCodes(result)).toEqual([
+      'list_invalid',
+      'list_title_invalid',
+      'list_title_invalid',
+      'list_invalid',
+      'list_invalid',
+      'list_color_replaced',
+      'list_item_invalid',
+      'list_item_invalid',
+      'list_item_invalid',
+    ]);
+    expect(result.listWarnings[1]).toEqual({
+      code: 'list_title_invalid',
+      tripIndex: 0,
+      tripName: 'פריז',
+      listIndex: 1,
+      listTitle: ' ',
+      itemIndex: null,
+    });
+    expect(result.listWarnings[6]).toMatchObject({ listIndex: 6, listTitle: 'ציוד', itemIndex: 1 });
+    const kept = result.trips[0]?.lists ?? [];
+    expect(kept).toHaveLength(2);
+    // The replaced colour is the palette colour for the list's place among the kept lists.
+    expect(kept[0]?.color).toBe(PALETTE[0]);
+    // Tabs are whitespace, normalized to a space; a non-boolean check is unchecked.
+    expect(kept[1]?.items).toEqual([
+      { text: 'ok', checked: true },
+      { text: 'a b', checked: false },
+      { text: 'z', checked: false },
+    ]);
+  });
+
+  it('a lists value that is not an array is ignored with a warning (the trip is kept)', () => {
+    const result = expectOk(parseBackup(appFile([appTrip({ lists: {} })], { version: 3 })));
+    expect(result.trips).toHaveLength(1);
+    expect(listWarningCodes(result)).toEqual(['lists_invalid']);
+    expect(result.listWarnings[0]).toMatchObject({ listIndex: null, listTitle: null });
+  });
+
+  it('drops lists and items beyond the limits, reported once', () => {
+    const many = Array.from({ length: MAX_LISTS_PER_TRIP + 2 }, () => appList());
+    const items = Array.from({ length: MAX_ITEMS_PER_LIST + 2 }, (_, i) => ({
+      text: `${i}`,
+      checked: false,
+    }));
+    const result = expectOk(
+      parseBackup(
+        appFile([appTrip({ lists: many }), appTrip({ lists: [appList({ items })] })], {
+          version: 3,
+        }),
+      ),
+    );
+    expect(result.trips[0]?.lists).toHaveLength(MAX_LISTS_PER_TRIP);
+    expect(result.trips[1]?.lists?.[0]?.items).toHaveLength(MAX_ITEMS_PER_LIST);
+    expect(result.listWarnings).toEqual([
+      expect.objectContaining({ code: 'lists_truncated', tripIndex: 0, listIndex: 30 }),
+      expect.objectContaining({ code: 'list_items_truncated', tripIndex: 1, itemIndex: 300 }),
+    ]);
+    expect(result.listCount).toBe(MAX_LISTS_PER_TRIP + 1);
+    expect(result.listItemCount).toBe(MAX_LISTS_PER_TRIP + MAX_ITEMS_PER_LIST);
   });
 });
 

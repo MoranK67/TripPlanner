@@ -195,6 +195,15 @@ export function formatShortDate(date: IsoDate): string {
   return `${d}.${m}`;
 }
 
+/**
+ * Numeric `D.M.YYYY` date as Israelis write it, e.g. `2027-03-01` → `1.3.2027` (AI prompts, list
+ * export header). Expects a valid ISO date.
+ */
+export function formatNumericDate(date: IsoDate): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return `${d}.${m}.${y}`;
+}
+
 /** Full date for lists and dialogs, e.g. `12 בנובמבר 2026` in `he-IL`. */
 export function formatLongDate(date: IsoDate, locale = 'he-IL'): string {
   return new Date(toEpochDay(date) * MS_PER_DAY).toLocaleDateString(locale, {
