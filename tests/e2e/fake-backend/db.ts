@@ -17,9 +17,15 @@
 // LIST-7: trip_lists / trip_list_items and their RPCs live in ./lists.ts (`db.tripLists`); trip
 // deletion cascades to them.
 //
+// import_trips (backup restore; 20261114120000_m6_import_trips.sql as last replaced by
+// 20261130140000_list6_import_trips_lists.sql and 20261130150000_list6_import_list_items_cap.sql):
+// caps (50 trips, 2000 activities, 20000 list items), then everything validated in order with
+// 1-based details (`trip:<n>...`, `trip:<n>:item:<m>...`, `trip:<n>:list:<l>...`), then the writes
+// in one transaction with the file's colours kept, and the counts per trip.
+//
 // Pure Node code: no Playwright imports, so it can be unit-tested or reused by other runners.
 
-import { FakeListStore } from './lists';
+import { FakeListStore, validateListPayload } from './lists';
 
 export const PALETTE = [
   '#FFD6E0',
@@ -374,6 +380,12 @@ export class FakeDb {
     this.tripLists.cascadeTripsDeleted(doomed);
   }
 
+  /**
+   * `trip_planner.preserve_colors` (set by import_trips): the same-tag-same-colour rule is off,
+   * so a restore keeps the file's colours exactly.
+   */
+  private preserveColors = false;
+
   /** INSERT + BEFORE INSERT trigger activities_10_assign_defaults. */
   insertActivity(userId: string, body: Record<string, unknown>): ActivityRow {
     const trip = this.visibleTrips(userId).find((t) => t.id === body.trip_id);
@@ -411,7 +423,8 @@ export class FakeDb {
     const tag = normalizeTag(body.tag as string | null | undefined);
     if (tag !== null && !tagIsValid(tag)) throw tagCheckViolation();
     // Same tag ⇒ same colour (wins over a given colour); joining a group keeps the cursor.
-    const groupColor = tag === null ? null : this.tagGroupColor(trip.id, tag, null);
+    const groupColor =
+      tag === null || this.preserveColors ? null : this.tagGroupColor(trip.id, tag, null);
     const color =
       groupColor ??
       (typeof body.color === 'string' ? body.color : PALETTE[trip.color_cursor % PALETTE.length]!);
@@ -456,6 +469,8 @@ export class FakeDb {
         return this.unplaceActivity(userId, args);
       case 'import_activities':
         return this.importActivities(userId, args);
+      case 'import_trips':
+        return this.importTrips(userId, args);
       default:
         if (FakeListStore.RPCS.has(fn)) return this.tripLists.rpc(userId, fn, args);
         throw new DbFailure(404, {
@@ -707,6 +722,188 @@ export class FakeDb {
       };
     });
   }
+
+  /**
+   * import_trips(trips jsonb): restores a backup atomically (see the header). Result:
+   * `{ trips: [{ trip, activity_count, list_count, list_item_count }] }`.
+   */
+  private importTrips(userId: string, args: Record<string, unknown>) {
+    const trips = args.trips;
+    if (!Array.isArray(trips)) throw tpError('TP_VALIDATION', 'trips');
+    if (trips.length === 0) throw tpError('TP_VALIDATION', 'trips');
+    if (trips.length > 50) throw tpError('TP_LIMIT', 'too_many_trips');
+    const activityTotal = trips
+      .filter((t) => isRecord(t) && Array.isArray(t.activities))
+      .reduce((sum: number, t) => sum + (t.activities as unknown[]).length, 0);
+    if (activityTotal > 2000) throw tpError('TP_LIMIT', 'too_many_activities');
+    // LIST-6: list items across all trips (only well-formed trips / lists / items arrays count).
+    const listItemTotal = trips
+      .filter((t) => isRecord(t) && Array.isArray(t.lists))
+      .flatMap((t) => t.lists as unknown[])
+      .filter((l) => isRecord(l) && Array.isArray(l.items))
+      .reduce((sum: number, l) => sum + (l as { items: unknown[] }).items.length, 0);
+    if (listItemTotal > 20000) throw tpError('TP_LIMIT', 'too_many_list_items_total');
+
+    // 1. Validate everything (1-based indexes in details).
+    trips.forEach((raw: unknown, i) => {
+      const p = `trip:${i + 1}`;
+      if (!isRecord(raw)) throw tpError('TP_VALIDATION', p);
+      if (!Array.isArray(raw.activities)) throw tpError('TP_VALIDATION', p);
+      if (typeof raw.name !== 'string') throw tpError('TP_VALIDATION', `${p}:name`);
+      const nameLength = [...raw.name].length;
+      if (nameLength < 1 || nameLength > 50 || /^\s*$/.test(raw.name)) {
+        throw tpError('TP_VALIDATION', `${p}:name`);
+      }
+      const startDate = jsonIsoDate(raw.start_date);
+      const endDate = jsonIsoDate(raw.end_date);
+      if (startDate === null || endDate === null) {
+        throw tpError('TP_VALIDATION', `${p}:invalid_date`);
+      }
+      const sm = jsonUint(raw.start_minute);
+      if (sm === null || sm > 1410 || sm % 30 !== 0) {
+        throw tpError('TP_VALIDATION', `${p}:invalid_start_minute`);
+      }
+      const em = jsonUint(raw.end_minute);
+      if (em === null || em < 30 || em > 1440 || em % 30 !== 0) {
+        throw tpError('TP_VALIDATION', `${p}:invalid_end_minute`);
+      }
+      if (endDate < startDate || (endDate === startDate && em <= sm)) {
+        throw tpError('TP_VALIDATION', `${p}:end_not_after_start`);
+      }
+      if (epochDay(endDate) - epochDay(startDate) > MAX_TRIP_DAYS - 1) {
+        throw tpError('TP_VALIDATION', `${p}:too_long`);
+      }
+      if (jsonUint(raw.color_cursor) === null) {
+        throw tpError('TP_VALIDATION', `${p}:color_cursor`);
+      }
+      (raw.activities as unknown[]).forEach((a, m) => {
+        const q = `${p}:item:${m + 1}`;
+        if (!isRecord(a)) throw tpError('TP_VALIDATION', q);
+        if (typeof a.name !== 'string') throw tpError('TP_VALIDATION', `${q}:name`);
+        const length = [...a.name].length;
+        if (length < 1 || length > 60 || /^\s*$/.test(a.name)) {
+          throw tpError('TP_VALIDATION', `${q}:name`);
+        }
+        const d = jsonUint(a.duration_minutes);
+        if (d === null || d < 30 || d > 1440 || d % 30 !== 0) {
+          throw tpError('TP_VALIDATION', `${q}:duration_minutes`);
+        }
+        if (typeof a.color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(a.color)) {
+          throw tpError('TP_VALIDATION', `${q}:color`);
+        }
+        const hasDate = a.scheduled_date !== undefined && a.scheduled_date !== null;
+        const hasMinute = a.start_minute !== undefined && a.start_minute !== null;
+        if (hasDate && jsonIsoDate(a.scheduled_date) === null) {
+          throw tpError('TP_VALIDATION', `${q}:scheduled_date`);
+        }
+        if (hasMinute) {
+          const start = jsonUint(a.start_minute);
+          if (start === null || start > 1410 || start % 30 !== 0) {
+            throw tpError('TP_VALIDATION', `${q}:start_minute`);
+          }
+        }
+        if (hasDate && !hasMinute) throw tpError('TP_VALIDATION', `${q}:start_minute`);
+        if (hasMinute && !hasDate) throw tpError('TP_VALIDATION', `${q}:scheduled_date`);
+        if (a.tag !== undefined && a.tag !== null) {
+          if (typeof a.tag !== 'string') throw tpError('TP_VALIDATION', `${q}:tag`);
+          const tag = normalizeTag(a.tag);
+          if (tag !== null && !tagIsValid(tag)) throw tpError('TP_VALIDATION', `${q}:tag`);
+        }
+      });
+      // LIST-6: optional lists (missing / JSON null = no lists; [] allowed).
+      if (raw.lists !== undefined && raw.lists !== null) {
+        validateListPayload(raw.lists, `${p}:`);
+      }
+    });
+
+    // 2. Write, all or nothing (new rows only, so a rollback drops what this call appended).
+    const tripCount = this.trips.length;
+    const activityCount = this.activities.length;
+    this.preserveColors = true;
+    try {
+      return this.tripLists.atomic(() => ({
+        trips: (trips as Record<string, unknown>[]).map((t, i) => {
+          const trip = this.insertTrip(userId, {
+            name: t.name,
+            start_date: t.start_date,
+            start_minute: t.start_minute,
+            end_date: t.end_date,
+            end_minute: t.end_minute,
+          });
+          const activities = t.activities as Record<string, unknown>[];
+          activities.forEach((a, m) => {
+            const row = this.insertActivity(userId, {
+              trip_id: trip.id,
+              name: a.name,
+              duration_minutes: a.duration_minutes,
+              color: a.color,
+              bank_position: m + 1,
+              ...(a.tag !== undefined && a.tag !== null ? { tag: a.tag } : {}),
+            });
+            const date = a.scheduled_date;
+            const start = a.start_minute;
+            if (typeof date !== 'string' || typeof start !== 'number') return;
+            const where = `trip:${i + 1}:item:${m + 1}`;
+            if (!fitsTripWindow(trip, date, start, row.duration_minutes)) {
+              throw new DbFailure(400, {
+                code: 'P0001',
+                message: 'TP_OUT_OF_RANGE',
+                details: 'outside_trip_window',
+                hint: `${where} is outside the trip window`,
+              });
+            }
+            const clash = this.activities.some(
+              (o) =>
+                o.id !== row.id &&
+                o.trip_id === trip.id &&
+                overlaps(o, date, start, row.duration_minutes),
+            );
+            if (clash) {
+              throw new DbFailure(400, {
+                code: '23P01',
+                message: 'TP_OVERLAP',
+                details: 'overlap',
+                hint: `${where} overlaps an earlier activity of the trip`,
+              });
+            }
+            row.scheduled_date = date;
+            row.start_minute = start;
+          });
+          trip.color_cursor = (jsonUint(t.color_cursor) ?? 0) % PALETTE.length;
+          const lists = Array.isArray(t.lists)
+            ? this.tripLists.insertListPayload(userId, trip.id, t.lists)
+            : [];
+          return {
+            trip: { ...trip },
+            activity_count: activities.length,
+            list_count: lists.length,
+            list_item_count: lists.reduce((sum, l) => sum + l.item_count, 0),
+          };
+        }),
+      }));
+    } catch (error) {
+      this.trips.splice(tripCount);
+      this.activities.splice(activityCount);
+      throw error;
+    } finally {
+      this.preserveColors = false;
+    }
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** private.json_iso_date: a JSON string 'YYYY-MM-DD' that is a real date, else null. */
+function jsonIsoDate(value: unknown): string | null {
+  return isIsoDate(value) ? value : null;
+}
+
+/** private.json_uint: a JSON number written as 1..9 digits (no sign, no fraction), else null. */
+function jsonUint(value: unknown): number | null {
+  if (typeof value !== 'number' || !/^[0-9]{1,9}$/.test(String(value))) return null;
+  return value;
 }
 
 interface ImportPlacementOutcome {

@@ -607,81 +607,9 @@ export class FakeListStore {
     if (lists.length === 0) {
       throw listTpError('TP_VALIDATION', 'lists', 'lists must not be empty');
     }
-    if (lists.length > MAX_LISTS_PER_TRIP) {
-      throw listTpError(
-        'TP_LIMIT',
-        'too_many_lists',
-        `${lists.length} lists; at most ${MAX_LISTS_PER_TRIP} per trip`,
-      );
-    }
 
-    // 1. Validate everything, 1-based indexes, in the same order as the SQL.
-    lists.forEach((raw: unknown, i) => {
-      const p = `list:${i + 1}`;
-      if (jsonType(raw) !== 'object') {
-        throw listTpError('TP_VALIDATION', p, 'each list must be a JSON object');
-      }
-      const l = raw as Record<string, unknown>;
-      if (jsonType(l.title) !== 'string') {
-        throw listTpError('TP_VALIDATION', `${p}:title`, 'title must be a string');
-      }
-      if (!listTextIsValid(trimText(l.title as string), MAX_TITLE_LENGTH)) {
-        throw listTpError(
-          'TP_VALIDATION',
-          `${p}:title`,
-          'title must be 1..60 characters after trimming, without control characters',
-        );
-      }
-      if (jsonType(l.kind) !== 'string' || !LIST_KINDS.includes(l.kind as string)) {
-        throw listTpError('TP_VALIDATION', `${p}:kind`, 'kind must be todo, packing or notes');
-      }
-      const colorType = jsonType(l.color) ?? 'null';
-      if (colorType !== 'null' && (colorType !== 'string' || !COLOR.test(l.color as string))) {
-        throw listTpError('TP_VALIDATION', `${p}:color`, 'color must be #RRGGBB or omitted');
-      }
-      if (!['null', 'boolean'].includes(jsonType(l.checkable) ?? 'null')) {
-        throw listTpError(
-          'TP_VALIDATION',
-          `${p}:checkable`,
-          'checkable must be a boolean or omitted',
-        );
-      }
-      if (!['null', 'array'].includes(jsonType(l.items) ?? 'null')) {
-        throw listTpError('TP_VALIDATION', `${p}:items`, 'items must be a JSON array or omitted');
-      }
-      const items = (l.items ?? []) as unknown[];
-      if (items.length > MAX_ITEMS_PER_LIST) {
-        throw listTpError(
-          'TP_LIMIT',
-          `${p}:too_many_items`,
-          `${p}: ${items.length} items; at most ${MAX_ITEMS_PER_LIST} per list`,
-        );
-      }
-      items.forEach((rawItem: unknown, m) => {
-        const q = `${p}:item:${m + 1}`;
-        if (jsonType(rawItem) !== 'object') {
-          throw listTpError('TP_VALIDATION', q, 'each item must be a JSON object');
-        }
-        const item = rawItem as Record<string, unknown>;
-        if (jsonType(item.text) !== 'string') {
-          throw listTpError('TP_VALIDATION', `${q}:text`, 'text must be a string');
-        }
-        if (!listTextIsValid(trimText(item.text as string), MAX_ITEM_TEXT_LENGTH)) {
-          throw listTpError(
-            'TP_VALIDATION',
-            `${q}:text`,
-            'text must be 1..300 characters after trimming, without control characters',
-          );
-        }
-        if (!['null', 'boolean'].includes(jsonType(item.checked) ?? 'null')) {
-          throw listTpError(
-            'TP_VALIDATION',
-            `${q}:checked`,
-            'checked must be a boolean or omitted',
-          );
-        }
-      });
-    });
+    // 1. Validate everything (> 30 lists, then each list and item).
+    validateListPayload(lists, '');
 
     // 2. Trip access and the per-trip limit.
     const trip = this.host.visibleTrips(userId).find((t) => t.id === tripId);
@@ -697,10 +625,20 @@ export class FakeListStore {
       );
     }
 
-    // 3. Write in array order; the triggers trim and fill the defaults.
-    const result = (lists as Record<string, unknown>[]).map((l) => {
+    // 3. Write.
+    return { lists: this.insertListPayload(userId, trip.id, lists) };
+  }
+
+  /**
+   * private.insert_list_payload (LIST-6): inserts an already validated `lists` payload into a
+   * trip, in array order (the triggers trim, append positions and fill defaults; items get
+   * positions 1..n and keep `checked`). Returns `[{ list, item_count }]` in input order. Used by
+   * import_trip_lists and by FakeDb's import_trips.
+   */
+  insertListPayload(userId: string, tripId: string, lists: readonly unknown[]) {
+    return (lists as Record<string, unknown>[]).map((l) => {
       const list = this.insertList(userId, {
-        trip_id: trip.id,
+        trip_id: tripId,
         title: l.title,
         kind: l.kind,
         color: l.color ?? null,
@@ -717,7 +655,6 @@ export class FakeListStore {
       });
       return { list: { ...list }, item_count: items.length };
     });
-    return { lists: result };
   }
 
   private reorderTripLists(userId: string, args: Record<string, unknown>): TripListRow[] {
@@ -772,6 +709,87 @@ export class FakeListStore {
 }
 
 // --- helpers --------------------------------------------------------------------------------
+
+/**
+ * private.validate_list_payload (LIST-6): validates a `lists` payload; `prefix` ('' or
+ * 'trip:<t>:') is prepended to every detail. Not an array → TP_VALIDATION '<prefix>lists';
+ * more than 30 → TP_LIMIT '<prefix>too_many_lists'; then each list and item, 1-based, in the
+ * same order as the SQL. An empty array is accepted (callers decide).
+ */
+export function validateListPayload(lists: unknown, prefix: string): void {
+  if (!Array.isArray(lists)) {
+    throw listTpError('TP_VALIDATION', `${prefix}lists`, 'lists must be a JSON array');
+  }
+  if (lists.length > MAX_LISTS_PER_TRIP) {
+    throw listTpError(
+      'TP_LIMIT',
+      `${prefix}too_many_lists`,
+      `${lists.length} lists; at most ${MAX_LISTS_PER_TRIP} per trip`,
+    );
+  }
+  lists.forEach((raw: unknown, i) => {
+    const p = `${prefix}list:${i + 1}`;
+    if (jsonType(raw) !== 'object') {
+      throw listTpError('TP_VALIDATION', p, 'each list must be a JSON object');
+    }
+    const l = raw as Record<string, unknown>;
+    if (jsonType(l.title) !== 'string') {
+      throw listTpError('TP_VALIDATION', `${p}:title`, 'title must be a string');
+    }
+    if (!listTextIsValid(trimText(l.title as string), MAX_TITLE_LENGTH)) {
+      throw listTpError(
+        'TP_VALIDATION',
+        `${p}:title`,
+        'title must be 1..60 characters after trimming, without control characters',
+      );
+    }
+    if (jsonType(l.kind) !== 'string' || !LIST_KINDS.includes(l.kind as string)) {
+      throw listTpError('TP_VALIDATION', `${p}:kind`, 'kind must be todo, packing or notes');
+    }
+    const colorType = jsonType(l.color) ?? 'null';
+    if (colorType !== 'null' && (colorType !== 'string' || !COLOR.test(l.color as string))) {
+      throw listTpError('TP_VALIDATION', `${p}:color`, 'color must be #RRGGBB or omitted');
+    }
+    if (!['null', 'boolean'].includes(jsonType(l.checkable) ?? 'null')) {
+      throw listTpError(
+        'TP_VALIDATION',
+        `${p}:checkable`,
+        'checkable must be a boolean or omitted',
+      );
+    }
+    if (!['null', 'array'].includes(jsonType(l.items) ?? 'null')) {
+      throw listTpError('TP_VALIDATION', `${p}:items`, 'items must be a JSON array or omitted');
+    }
+    const items = (l.items ?? []) as unknown[];
+    if (items.length > MAX_ITEMS_PER_LIST) {
+      throw listTpError(
+        'TP_LIMIT',
+        `${p}:too_many_items`,
+        `${p}: ${items.length} items; at most ${MAX_ITEMS_PER_LIST} per list`,
+      );
+    }
+    items.forEach((rawItem: unknown, m) => {
+      const q = `${p}:item:${m + 1}`;
+      if (jsonType(rawItem) !== 'object') {
+        throw listTpError('TP_VALIDATION', q, 'each item must be a JSON object');
+      }
+      const item = rawItem as Record<string, unknown>;
+      if (jsonType(item.text) !== 'string') {
+        throw listTpError('TP_VALIDATION', `${q}:text`, 'text must be a string');
+      }
+      if (!listTextIsValid(trimText(item.text as string), MAX_ITEM_TEXT_LENGTH)) {
+        throw listTpError(
+          'TP_VALIDATION',
+          `${q}:text`,
+          'text must be 1..300 characters after trimming, without control characters',
+        );
+      }
+      if (!['null', 'boolean'].includes(jsonType(item.checked) ?? 'null')) {
+        throw listTpError('TP_VALIDATION', `${q}:checked`, 'checked must be a boolean or omitted');
+      }
+    });
+  });
+}
 
 /** Check constraints in constraint-name order (as Postgres evaluates them). */
 function validateList(row: TripListRow): void {

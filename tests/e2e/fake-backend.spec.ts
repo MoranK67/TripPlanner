@@ -798,3 +798,206 @@ test.describe('trip lists over PostgREST (LIST-7)', () => {
     expect(write).toMatchObject({ status: 401, body: { code: '42501' } });
   });
 });
+
+plain.describe('import_trips with lists (LIST-6: 20261130140000 / 20261130150000)', () => {
+  function setup() {
+    const db = new FakeDb();
+    const user = db.addUser(TEST_USER_EMAIL, TEST_PASSWORD);
+    const rpc = (args: Record<string, unknown>) => db.rpc(user.id, 'import_trips', args);
+    const fails = (args: Record<string, unknown>): PgError => {
+      try {
+        rpc(args);
+      } catch (error) {
+        if (error instanceof DbFailure) return error.body;
+        throw error;
+      }
+      throw new Error('import_trips did not fail');
+    };
+    return { db, user, rpc, fails };
+  }
+
+  const trip = (extra: Record<string, unknown> = {}) => ({
+    name: 'רומא',
+    start_date: '2027-03-10',
+    start_minute: 600,
+    end_date: '2027-03-13',
+    end_minute: 1200,
+    color_cursor: 3,
+    activities: [
+      {
+        name: 'a',
+        duration_minutes: 60,
+        color: '#ABCDEF',
+        scheduled_date: null,
+        start_minute: null,
+      },
+      {
+        name: 'b',
+        duration_minutes: 60,
+        color: '#FFD6E0',
+        scheduled_date: '2027-03-10',
+        start_minute: 600,
+      },
+    ],
+    ...extra,
+  });
+
+  plain('restores trips, activities and lists in array order with the counts', () => {
+    const { db, rpc } = setup();
+    const result = rpc({
+      trips: [
+        trip({
+          lists: [
+            {
+              title: ' ציוד ',
+              kind: 'packing',
+              color: '#C8EBE3',
+              checkable: true,
+              items: [{ text: 'x', checked: true }, { text: 'y' }],
+            },
+            { title: 'הערות', kind: 'notes', items: [] },
+          ],
+        }),
+        trip({ name: 'בלי רשימות' }),
+      ],
+    }) as { trips: { trip: { id: string; color_cursor: number }; [k: string]: unknown }[] };
+    expect(result.trips.map(({ trip: _t, ...counts }) => counts)).toEqual([
+      { activity_count: 2, list_count: 2, list_item_count: 2 },
+      { activity_count: 2, list_count: 0, list_item_count: 0 },
+    ]);
+    expect(result.trips[0]!.trip.color_cursor).toBe(3);
+    const lists = db.tripLists.listsOfTrip(result.trips[0]!.trip.id);
+    expect(lists.map((l) => [l.title, l.kind, l.color, l.checkable, l.position])).toEqual([
+      ['ציוד', 'packing', '#C8EBE3', true, 1],
+      ['הערות', 'notes', PALETTE[1], false, 2],
+    ]);
+    expect(lists[0]!.items.map((i) => [i.text, i.checked, i.position])).toEqual([
+      ['x', true, 1],
+      ['y', false, 2],
+    ]);
+    const placed = db.activities.find((a) => a.name === 'b')!;
+    expect(placed).toMatchObject({ scheduled_date: '2027-03-10', start_minute: 600 });
+    expect(db.activities.find((a) => a.name === 'a')!.color).toBe('#ABCDEF');
+  });
+
+  plain('list errors carry the trip and list numbers; nothing is stored', () => {
+    const { db, fails } = setup();
+    const bad = (lists: unknown) => fails({ trips: [trip(), trip({ lists })] });
+    expect(bad('x')).toMatchObject({ message: 'TP_VALIDATION', details: 'trip:2:lists' });
+    expect(
+      bad([
+        { title: 'ok', kind: 'todo' },
+        { title: '', kind: 'todo' },
+      ]),
+    ).toMatchObject({
+      message: 'TP_VALIDATION',
+      details: 'trip:2:list:2:title',
+    });
+    expect(
+      bad([{ title: 'ok', kind: 'todo', items: [{ text: 'x', checked: 'yes' }] }]),
+    ).toMatchObject({
+      details: 'trip:2:list:1:item:1:checked',
+    });
+    expect(bad(Array(31).fill({ title: 'l', kind: 'todo' }))).toMatchObject({
+      message: 'TP_LIMIT',
+      details: 'trip:2:too_many_lists',
+    });
+    expect(
+      bad([{ title: 'l', kind: 'todo', items: Array(301).fill({ text: 'x' }) }]),
+    ).toMatchObject({
+      message: 'TP_LIMIT',
+      details: 'trip:2:list:1:too_many_items',
+    });
+    expect(db.trips).toHaveLength(0);
+    expect(db.activities).toHaveLength(0);
+    expect(db.tripLists.lists).toHaveLength(0);
+  });
+
+  plain('more than 20000 list items in one call is TP_LIMIT too_many_list_items_total', () => {
+    const { fails } = setup();
+    const lists = Array(30).fill({
+      title: 'l',
+      kind: 'todo',
+      items: Array(300).fill({ text: 'x' }),
+    });
+    expect(fails({ trips: [trip({ lists }), trip({ lists }), trip({ lists })] })).toMatchObject({
+      message: 'TP_LIMIT',
+      details: 'too_many_list_items_total',
+    });
+  });
+
+  plain('a placement error rolls back the whole call, with the trip and item in the hint', () => {
+    const { db, fails } = setup();
+    const overlapping = trip({
+      lists: [{ title: 'l', kind: 'todo', items: [{ text: 'x' }] }],
+      activities: [
+        {
+          name: 'a',
+          duration_minutes: 60,
+          color: '#ABCDEF',
+          scheduled_date: '2027-03-10',
+          start_minute: 600,
+        },
+        {
+          name: 'b',
+          duration_minutes: 60,
+          color: '#ABCDEF',
+          scheduled_date: '2027-03-10',
+          start_minute: 600,
+        },
+      ],
+    });
+    expect(
+      fails({ trips: [trip({ lists: [{ title: 'k', kind: 'notes' }] }), overlapping] }),
+    ).toMatchObject({
+      message: 'TP_OVERLAP',
+      details: 'overlap',
+      hint: 'trip:2:item:2 overlaps an earlier activity of the trip',
+    });
+    expect(db.trips).toHaveLength(0);
+    expect(db.activities).toHaveLength(0);
+    expect(db.tripLists.lists).toHaveLength(0);
+    expect(db.tripLists.items).toHaveLength(0);
+  });
+});
+
+test.describe('backup export embed over PostgREST (LIST-6)', () => {
+  test('trips?select=*,activities(*),trip_lists(*,trip_list_items(*)) with nested order', async ({
+    page,
+    backend,
+    user,
+  }) => {
+    const trip = backend.db.seedTrip(user, TRIPS.rome, [{ name: 'פנתאון' }]);
+    const store = backend.db.tripLists;
+    const first = store.seedList(trip, { title: 'first', kind: 'todo', items: ['b', 'a'] });
+    const second = store.seedList(trip, { title: 'second', kind: 'notes' });
+    first.position = 9;
+    second.position = 1;
+    store.items.find((i) => i.text === 'b')!.position = 5;
+    await page.goto('/login');
+    const { access_token: token } = backend.issueSession(user);
+    const body = await page.evaluate(
+      async ({ url, key, token }) => {
+        const query =
+          'select=*,activities(*),trip_lists(*,trip_list_items(*))&order=start_date.asc' +
+          '&activities.order=bank_position.asc&trip_lists.order=position.asc' +
+          '&trip_lists.trip_list_items.order=position.asc';
+        const response = await fetch(`${url}/rest/v1/trips?${query}`, {
+          headers: { apikey: key, Authorization: `Bearer ${token}` },
+        });
+        return (await response.json()) as unknown;
+      },
+      { url: FAKE_SUPABASE_URL, key: FAKE_PUBLISHABLE_KEY, token },
+    );
+    expect(body).toMatchObject([
+      {
+        name: TRIPS.rome.name,
+        activities: [{ name: 'פנתאון' }],
+        trip_lists: [
+          { title: 'second', trip_list_items: [] },
+          { title: 'first', trip_list_items: [{ text: 'a' }, { text: 'b' }] },
+        ],
+      },
+    ]);
+  });
+});

@@ -53,6 +53,10 @@ export const test = base.extend<E2EFixtures>({
     // A fixed "today" (time keeps running) so default ranges and the calendar are stable.
     await page.clock.install({ time: TODAY });
     await provide(backend);
+    expect(
+      backend.internalErrors.map(String),
+      'exceptions inside the fake backend (a bug in tests/e2e/fake-backend)',
+    ).toEqual([]);
     if (testInfo.status !== testInfo.expectedStatus) {
       // What the app asked the backend for, in order: usually the fastest way to see why.
       const start = backend.requests[0]?.at ?? 0;

@@ -109,7 +109,8 @@ test.describe('sign-out (FR-1.4)', () => {
     await signOut();
     await dialog.getByRole('button', { name: t('auth.signOut.confirm') }).click();
     await expect(page).toHaveURL(/\/login$/);
-    expect(backend.requestsTo(auth('logout'))).toHaveLength(1);
+    // The logout request may still be in flight when the URL changes.
+    await expect.poll(() => backend.requestsTo(auth('logout')).length).toBe(1);
 
     // Signed out for good: a reload stays on the login page.
     await page.goto('/trips');

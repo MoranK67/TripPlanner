@@ -206,6 +206,8 @@ export async function expectTripRange(page: Page, text: string): Promise<void> {
   }
   const menu = await openHeaderMenu(page);
   await expect(menu).toHaveAccessibleDescription(text);
-  await page.keyboard.press('Escape');
+  // Close with the trigger, not Escape: right after a dialog closed, its focus return can land
+  // after the menu opened, so focus is no longer in the menu and Escape would not reach it.
+  await closeHeaderMenu(page);
   await expect(menu).toBeHidden();
 }

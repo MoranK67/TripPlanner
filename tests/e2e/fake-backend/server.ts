@@ -73,6 +73,8 @@ function json(status: number, body: unknown, extra: Record<string, string> = {})
 export class FakeSupabase {
   readonly db = new FakeDb();
   readonly requests: LoggedRequest[] = [];
+  /** Exceptions the fake itself threw while answering (bugs in the fake, not app errors). */
+  readonly internalErrors: unknown[] = [];
   private faults: FaultRule[] = [];
   private tokenCounter = 0;
 
@@ -195,7 +197,18 @@ export class FakeSupabase {
         await route.fulfill(json(error.status, error.body));
         return;
       }
-      throw error;
+      // A bug in the fake itself: answer at once (an unanswered route would only show up as the
+      // app's request timeout) and keep it for the failure report.
+      this.internalErrors.push(error);
+      console.error('[fake-backend] internal error for', method, url.pathname, error);
+      await route.fulfill(
+        json(500, {
+          code: 'FAKE_INTERNAL',
+          message: error instanceof Error ? error.message : String(error),
+          details: null,
+          hint: null,
+        }),
+      );
     }
   }
 
@@ -451,20 +464,39 @@ export class FakeSupabase {
     });
   }
 
-  /** `select=*` / column list / `*,activities(*)` with `activities.order=…`. */
+  /**
+   * `select=*` / column list / `*,activities(*)` with `activities.order=…` / (LIST-6 backup)
+   * `trip_lists(*,trip_list_items(*))` with `trip_lists.order=…` and
+   * `trip_lists.trip_list_items.order=…`.
+   */
   private shapeTrip(
     row: ReturnType<FakeDb['visibleTrips']>[number],
     select: string,
     search: URLSearchParams,
     userId: string | null,
   ): Record<string, unknown> {
-    const parts = select.split(',').map((p) => p.trim());
+    const parts = splitSelect(select);
     const out: Record<string, unknown> = {};
     for (const part of parts) {
       if (part === '*') Object.assign(out, row);
       else if (part.startsWith('activities(')) {
         const children = this.db.visibleActivities(userId).filter((a) => a.trip_id === row.id);
         out.activities = sortRows(children, search.get('activities.order')).map((a) => ({ ...a }));
+      } else if (part.startsWith('trip_lists(')) {
+        const store = this.db.tripLists;
+        const inner = part.slice('trip_lists('.length, -1);
+        const lists = sortRows(
+          store.visibleLists(userId).filter((l) => l.trip_id === row.id),
+          search.get('trip_lists.order'),
+        );
+        out.trip_lists = lists.map((list) =>
+          shapeListRow(list, inner, (listId) =>
+            sortRows(
+              store.visibleItems(userId).filter((i) => i.list_id === listId),
+              search.get('trip_lists.trip_list_items.order'),
+            ).map((i) => ({ ...i })),
+          ),
+        );
       } else if (part in row) {
         out[part] = row[part as keyof typeof row];
       }
@@ -550,6 +582,25 @@ function listFilters(search: URLSearchParams): Record<string, string> {
   return out;
 }
 
+/** A PostgREST `select` split at its top-level commas (embeds may contain commas). */
+function splitSelect(select: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of select) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) {
+      parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim() !== '') parts.push(current.trim());
+  return parts;
+}
+
 /** `*`, a column list, and on trip_lists the embed `trip_list_items(*)`. */
 function shapeListRow(
   row: TripListRow | TripListItemRow,
@@ -557,8 +608,7 @@ function shapeListRow(
   itemsOf: (listId: string) => TripListItemRow[],
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const raw of select.split(',')) {
-    const part = raw.trim();
+  for (const part of splitSelect(select)) {
     if (part === '*') Object.assign(out, row);
     else if (part.startsWith('trip_list_items(') && 'trip_id' in row) {
       out.trip_list_items = itemsOf(row.id);
