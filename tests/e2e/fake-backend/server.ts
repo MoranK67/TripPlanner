@@ -4,6 +4,7 @@
 
 import type { BrowserContext, Request, Route } from '@playwright/test';
 import { DbFailure, FakeDb, isUuid, type FakeUser, type PgError } from './db';
+import type { TripListItemRow, TripListRow } from './lists';
 
 /** Used as `VITE_SUPABASE_URL` by playwright.config.ts. */
 export const FAKE_SUPABASE_URL = 'http://supabase.test';
@@ -363,8 +364,87 @@ export class FakeSupabase {
       }
     }
 
+    if (resource === 'trip_lists' || resource === 'trip_list_items') {
+      return this.handleListTable(resource, req, userId, wantsObject, returnRepresentation);
+    }
+
     throw new DbFailure(404, {
       code: 'PGRST205',
+      message: `fake PostgREST does not implement ${req.method} ${resource}`,
+      details: null,
+      hint: null,
+    });
+  }
+
+  /**
+   * LIST-7: `trip_lists` and `trip_list_items` (GET / POST / PATCH / DELETE). Filters: `eq` on
+   * id, trip_id, list_id (and any other column); `order=`; `select=*`, a column list and, on
+   * trip_lists, the embed `trip_list_items(*)` ordered by `trip_list_items.order=…`. Writes go
+   * through FakeListStore (triggers, checks, grants, RLS); a multi-row write is atomic.
+   */
+  private handleListTable(
+    resource: 'trip_lists' | 'trip_list_items',
+    req: LoggedRequest,
+    userId: string | null,
+    wantsObject: boolean,
+    returnRepresentation: boolean,
+  ) {
+    const store = this.db.tripLists;
+    const filters = listFilters(req.search);
+    const matches = (row: object) =>
+      Object.entries(filters).every(
+        ([column, value]) => String((row as Record<string, unknown>)[column]) === value,
+      );
+    const select = req.search.get('select') ?? '*';
+    const shape = (row: TripListRow | TripListItemRow) =>
+      shapeListRow(row, select, (listId) =>
+        sortRows(
+          store.visibleItems(userId).filter((i) => i.list_id === listId),
+          req.search.get('trip_list_items.order'),
+        ).map((i) => ({ ...i })),
+      );
+    const answer = (rows: (TripListRow | TripListItemRow)[], status: number) =>
+      returnRepresentation || req.method === 'GET'
+        ? this.rows(sortRows(rows, req.search.get('order')).map(shape), wantsObject, status)
+        : { status: status === 200 ? 204 : status, headers: CORS_HEADERS, body: '' };
+    const bodies = (): Record<string, unknown>[] =>
+      (Array.isArray(req.body) ? req.body : [req.body ?? {}]) as Record<string, unknown>[];
+
+    if (req.method === 'GET') {
+      const rows =
+        resource === 'trip_lists' ? store.visibleLists(userId) : store.visibleItems(userId);
+      return answer(rows.filter(matches), 200);
+    }
+    if (userId === null) throw permissionDenied(`table ${resource}`);
+    if (req.method === 'POST') {
+      const rows = store.atomic(() =>
+        bodies().map((body) =>
+          resource === 'trip_lists'
+            ? store.insertList(userId, body)
+            : store.insertItem(userId, body),
+        ),
+      );
+      return answer(
+        rows.map((r) => ({ ...r })),
+        201,
+      );
+    }
+    if (req.method === 'PATCH') {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rows = store.atomic(() =>
+        resource === 'trip_lists'
+          ? store.updateLists(userId, matches, body)
+          : store.updateItems(userId, matches, body),
+      );
+      return answer(rows, 200);
+    }
+    if (req.method === 'DELETE') {
+      if (resource === 'trip_lists') store.deleteLists(userId, matches);
+      else store.deleteItems(userId, matches);
+      return { status: 204, headers: CORS_HEADERS, body: '' };
+    }
+    throw new DbFailure(405, {
+      code: 'PGRST117',
       message: `fake PostgREST does not implement ${req.method} ${resource}`,
       details: null,
       hint: null,
@@ -435,6 +515,56 @@ function eqFilters(search: URLSearchParams): Record<string, string> {
   for (const [key, value] of search) {
     if (key === 'select' || key === 'order' || key.includes('.')) continue;
     if (value.startsWith('eq.')) out[key] = value.slice(3);
+  }
+  return out;
+}
+
+/**
+ * Filters of a trip_lists / trip_list_items request. Only `eq` is emulated: any other operator
+ * fails loudly, so a spec never passes on a filter the fake silently ignored. uuid columns are
+ * checked like PostgREST (22P02).
+ */
+function listFilters(search: URLSearchParams): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of search) {
+    if (key === 'select' || key === 'order' || key === 'limit' || key.includes('.')) continue;
+    if (!value.startsWith('eq.')) {
+      throw new DbFailure(400, {
+        code: 'PGRST100',
+        message: `fake PostgREST only emulates eq filters on trip lists, got ${key}=${value}`,
+        details: null,
+        hint: null,
+      });
+    }
+    const operand = value.slice(3);
+    if (['id', 'trip_id', 'list_id'].includes(key) && !isUuid(operand)) {
+      throw new DbFailure(400, {
+        code: '22P02',
+        message: `invalid input syntax for type uuid: "${operand}"`,
+        details: null,
+        hint: null,
+      });
+    }
+    out[key] = key.endsWith('id') ? operand.toLowerCase() : operand;
+  }
+  return out;
+}
+
+/** `*`, a column list, and on trip_lists the embed `trip_list_items(*)`. */
+function shapeListRow(
+  row: TripListRow | TripListItemRow,
+  select: string,
+  itemsOf: (listId: string) => TripListItemRow[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const raw of select.split(',')) {
+    const part = raw.trim();
+    if (part === '*') Object.assign(out, row);
+    else if (part.startsWith('trip_list_items(') && 'trip_id' in row) {
+      out.trip_list_items = itemsOf(row.id);
+    } else if (part in row) {
+      out[part] = row[part as keyof typeof row];
+    }
   }
   return out;
 }

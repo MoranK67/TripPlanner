@@ -14,7 +14,12 @@
 // scheduled_date + start_minute (place mode: validation → TP_OUT_OF_RANGE → TP_OVERLAP, never
 // auto-returns to the bank) and to_bank.
 //
+// LIST-7: trip_lists / trip_list_items and their RPCs live in ./lists.ts (`db.tripLists`); trip
+// deletion cascades to them.
+//
 // Pure Node code: no Playwright imports, so it can be unit-tested or reused by other runners.
+
+import { FakeListStore } from './lists';
 
 export const PALETTE = [
   '#FFD6E0',
@@ -223,6 +228,8 @@ export class FakeDb {
   readonly users: FakeUser[] = [];
   readonly trips: TripRow[] = [];
   readonly activities: ActivityRow[] = [];
+  /** LIST-7: trip lists and their items (tables, RPCs, cascades). */
+  readonly tripLists: FakeListStore = new FakeListStore(this);
   /** Live access tokens → user id. */
   readonly accessTokens = new Map<string, string>();
   readonly refreshTokens = new Map<string, string>();
@@ -364,6 +371,7 @@ export class FakeDb {
     remove(this.trips, (t) => doomed.has(t.id));
     // ON DELETE CASCADE
     remove(this.activities, (a) => doomed.has(a.trip_id));
+    this.tripLists.cascadeTripsDeleted(doomed);
   }
 
   /** INSERT + BEFORE INSERT trigger activities_10_assign_defaults. */
@@ -449,6 +457,7 @@ export class FakeDb {
       case 'import_activities':
         return this.importActivities(userId, args);
       default:
+        if (FakeListStore.RPCS.has(fn)) return this.tripLists.rpc(userId, fn, args);
         throw new DbFailure(404, {
           code: 'PGRST202',
           message: `Could not find the function public.${fn} in the schema cache`,
