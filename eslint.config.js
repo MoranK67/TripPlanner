@@ -19,7 +19,17 @@ const noFeatureInternals = {
 
 export default tseslint.config(
   {
-    ignores: ['dist', 'coverage', 'prototype', 'node_modules', 'src-tauri', 'android', 'ios'],
+    ignores: [
+      'dist',
+      'coverage',
+      'prototype',
+      'node_modules',
+      'src-tauri',
+      'android',
+      'ios',
+      'test-results',
+      'playwright-report',
+    ],
   },
   {
     files: ['**/*.{ts,tsx}'],
