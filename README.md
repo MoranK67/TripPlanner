@@ -21,8 +21,7 @@ Hebrew, right-to-left, works on desktop and phone, and keeps working without an 
 
 Most travel planners (TripIt, Wanderlog, Google Travel) are lists and maps. I plan trips by *time*:
 how many hours does each museum take, does lunch still fit, is Tuesday overloaded? The project
-started as a single-file prototype for my own trips ([prototype/index.html](prototype/index.html))
-and grew into a real product with a cloud database, accounts and a phone experience.
+started as a single-file prototype for my own trips and grew into a real product with a cloud database, accounts and a phone experience.
 
 ## Features
 
@@ -55,21 +54,19 @@ I am the product owner of this project, and the code was written by AI coding ag
 ([Claude Code](https://claude.com/claude-code)) that I directed. My part:
 
 - **Product and requirements:** wrote the product definition, scope and non-goals, and the
-  acceptance criteria for each milestone ([PROJECT_PLAN.md](PROJECT_PLAN.md)).
+  acceptance criteria for each milestone.
 - **Decisions:** chose between the trade-offs the agents raised (for example, building the drag
   and drop on the prototype's own logic instead of a library with a right-to-left bug, and
-  shipping a web app before native apps). Decisions are logged in [DECISIONS.md](DECISIONS.md) and
-  [docs/decisions/](docs/decisions/).
+  shipping a web app before native apps), and kept a decision log.
 - **Process:** set up a small "team" of specialized agents (database, core logic, frontend,
   timetable, platform, QA, code review) with clear file ownership, a review step before every
-  commit and a demo at the end of each milestone ([AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)).
+  commit and a demo at the end of each milestone.
 - **Acceptance:** reviewed a demo at the end of each milestone and approved it before dependent
   work started.
 
 The project is also an experiment in how far careful product work, written rules and automated
-checks can take AI-written code. The guardrails that make that work are in the repository:
-[DEVELOPMENT_GUIDELINES.md](DEVELOPMENT_GUIDELINES.md), lint rules that enforce module boundaries,
-and the test suite below.
+checks can take AI-written code. The guardrails that make that work are in the repository: lint
+rules that enforce module boundaries, and the test suite below.
 
 ## Quality
 
@@ -96,7 +93,7 @@ and the test suite below.
 In active development and in daily use. The core planner, phone view, offline reading,
 import/export, tags, AI-assisted import with automatic placement and the installable PWA are done,
 and the web app is deployed on Cloudflare Pages. Every change is previewed on its own branch
-deployment and reaches the live site only after the owner approves it. See [TASKS.md](TASKS.md) and [DECISIONS.md](DECISIONS.md).
+deployment and reaches the live site only after the owner approves it.
 
 ## For developers
 
@@ -132,11 +129,10 @@ src/
   styles/          Tailwind + design tokens
 supabase/          migrations, RLS policies, database tests
 tests/e2e/         Playwright tests and the fake backend
-prototype/         original single-file prototype
-docs/decisions/    architecture decision records (ADRs)
+docs/screenshots/  README images
 ```
 
-Module boundaries are enforced by ESLint; see `eslint.config.js` and PROJECT_PLAN §4.3.
+Module boundaries are enforced by ESLint; see `eslint.config.js`.
 
 ## License
 

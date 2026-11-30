@@ -36,3 +36,16 @@ docs/PROGRESS.he.md
 
 # Agent team definitions (kept locally, not published)
 .claude/
+
+# Internal project documents (kept locally, not published)
+CLAUDE.md
+AGENT_WORKFLOW.md
+DEVELOPMENT_GUIDELINES.md
+PROJECT_PLAN.md
+PROJECT_PLAN.he.md
+DECISIONS.md
+TASKS.md
+docs/specs/
+docs/deploy/
+docs/decisions/
+prototype/
