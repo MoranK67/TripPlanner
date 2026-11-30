@@ -110,6 +110,88 @@ export type Database = {
         }
         Relationships: []
       }
+      trip_list_items: {
+        Row: {
+          checked: boolean
+          created_at: string
+          id: string
+          list_id: string
+          position: number
+          text: string
+          updated_at: string
+        }
+        Insert: {
+          checked?: boolean
+          created_at?: string
+          id?: string
+          list_id: string
+          position?: number
+          text: string
+          updated_at?: string
+        }
+        Update: {
+          checked?: boolean
+          created_at?: string
+          id?: string
+          list_id?: string
+          position?: number
+          text?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "trip_list_items_list_id_fkey"
+            columns: ["list_id"]
+            isOneToOne: false
+            referencedRelation: "trip_lists"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      trip_lists: {
+        Row: {
+          checkable: boolean
+          color: string
+          created_at: string
+          id: string
+          kind: string
+          position: number
+          title: string
+          trip_id: string
+          updated_at: string
+        }
+        Insert: {
+          checkable?: boolean
+          color?: string
+          created_at?: string
+          id?: string
+          kind: string
+          position?: number
+          title: string
+          trip_id: string
+          updated_at?: string
+        }
+        Update: {
+          checkable?: boolean
+          color?: string
+          created_at?: string
+          id?: string
+          kind?: string
+          position?: number
+          title?: string
+          trip_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "trip_lists_trip_id_fkey"
+            columns: ["trip_id"]
+            isOneToOne: false
+            referencedRelation: "trips"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       trips: {
         Row: {
           color_cursor: number
@@ -165,6 +247,26 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      copy_trip_list: {
+        Args: { list_id: string; target_trip_id: string }
+        Returns: {
+          checkable: boolean
+          color: string
+          created_at: string
+          id: string
+          kind: string
+          position: number
+          title: string
+          trip_id: string
+          updated_at: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "trip_lists"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
       import_activities: {
         Args: { items: Json; trip_id: string }
         Returns: {
@@ -185,6 +287,10 @@ export type Database = {
           trip_id: string
           updated_at: string
         }[]
+      }
+      import_trip_lists: {
+        Args: { lists: Json; trip_id: string }
+        Returns: Json
       }
       import_trips: { Args: { trips: Json }; Returns: Json }
       place_activity: {
@@ -211,6 +317,44 @@ export type Database = {
           to: "activities"
           isOneToOne: true
           isSetofReturn: false
+        }
+      }
+      reorder_trip_list_items: {
+        Args: { item_ids: string[]; list_id: string }
+        Returns: {
+          checked: boolean
+          created_at: string
+          id: string
+          list_id: string
+          position: number
+          text: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "trip_list_items"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      reorder_trip_lists: {
+        Args: { list_ids: string[]; trip_id: string }
+        Returns: {
+          checkable: boolean
+          color: string
+          created_at: string
+          id: string
+          kind: string
+          position: number
+          title: string
+          trip_id: string
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "trip_lists"
+          isOneToOne: false
+          isSetofReturn: true
         }
       }
       unplace_activity: {
