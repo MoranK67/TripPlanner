@@ -89,6 +89,17 @@ describe('list card', () => {
     expect(packing.querySelector('header')).toHaveStyle({ backgroundColor: '#FFD6E0' });
   });
 
+  it('never clips its menus: the card has no overflow clipping (owner bug 30.11)', () => {
+    renderPage();
+    const packing = card('ציוד');
+    expect(packing.className).not.toMatch(/overflow-(hidden|clip|auto|scroll)/);
+    // The colour band rounds its own corners instead.
+    expect(packing.querySelector('header')?.className).toMatch(/rounded-t-/);
+    const menu = openCardMenu('ציוד');
+    expect(packing).toContainElement(menu);
+    expect(within(menu).getByRole('menuitem', { name: 'מחיקת הרשימה' })).toBeVisible();
+  });
+
   it('shows bullets and no progress for a list without checkboxes', () => {
     renderPage();
     const notes = card('לזכור');

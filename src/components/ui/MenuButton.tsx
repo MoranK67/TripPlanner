@@ -1,6 +1,19 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Button } from './Button';
 import { cx } from './cx';
+
+/** Space kept between the popover and the screen edge, in px. */
+const MENU_VIEWPORT_MARGIN = 12;
+/** The popover never gets shorter than this (it scrolls instead). */
+const MENU_MIN_HEIGHT = 120;
 
 export interface MenuItem {
   /** Stable key. */
@@ -50,7 +63,8 @@ export interface MenuButtonProps {
  * move on to the next element; focus lands on the trigger). Focus returns
  * to the trigger whenever the menu closes from inside it (choosing an item included, so a dialog
  * opened by the item gives focus back to the trigger). A press outside closes it in place.
- * The popover opens below the trigger, aligned to its inline end, so it works in RTL and LTR.
+ * The popover opens below the trigger, aligned to its inline end, so it works in RTL and LTR; near
+ * the bottom of the screen it flips above the trigger, and a menu taller than the room scrolls.
  */
 export function MenuButton({
   label,
@@ -69,8 +83,26 @@ export function MenuButton({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [open, setOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
   // Which item to focus once the menu has rendered (set when it opens).
   const pendingFocus = useRef<'first' | 'last' | null>(null);
+
+  // Keep the popover on screen: it opens below the trigger, but flips above it when it does not
+  // fit below and there is more room above (e.g. a button near the bottom of a phone screen).
+  // Taller than the room it gets, it scrolls. Applied to the DOM before paint, so it never jumps.
+  useLayoutEffect(() => {
+    const popover = popoverRef.current;
+    const trigger = triggerRef.current;
+    if (!open || !popover || !trigger) return;
+    const { top, bottom } = trigger.getBoundingClientRect();
+    const below = window.innerHeight - bottom - MENU_VIEWPORT_MARGIN;
+    const above = top - MENU_VIEWPORT_MARGIN;
+    const height = popover.getBoundingClientRect().height;
+    const up = height > below && above > below;
+    popover.dataset.placement = up ? 'up' : 'down';
+    const room = up ? above : below;
+    popover.style.maxHeight = height > room ? `${Math.max(room, MENU_MIN_HEIGHT)}px` : '';
+  }, [open]);
 
   useEffect(() => {
     const target = pendingFocus.current;
@@ -187,7 +219,15 @@ export function MenuButton({
         )}
       </Button>
       {open && (
-        <div className="absolute end-0 top-full z-[1500] mt-1.5 w-max max-w-[calc(100vw-24px)] min-w-52 rounded-[var(--radius-field)] border border-line bg-panel py-1.5 text-ink shadow-[var(--shadow-pop)] motion-safe:animate-fade-in">
+        <div
+          ref={popoverRef}
+          data-placement="down"
+          className={cx(
+            'absolute end-0 z-[1500] w-max max-w-[calc(100vw-24px)] min-w-52 overflow-y-auto rounded-[var(--radius-field)] border border-line bg-panel py-1.5 text-ink shadow-[var(--shadow-pop)] motion-safe:animate-fade-in',
+            'data-[placement=down]:top-full data-[placement=down]:mt-1.5',
+            'data-[placement=up]:bottom-full data-[placement=up]:mb-1.5',
+          )}
+        >
           {note && (
             <p
               id={noteId}

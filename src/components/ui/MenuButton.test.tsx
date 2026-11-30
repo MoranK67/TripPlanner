@@ -183,3 +183,58 @@ describe('MenuButton', () => {
     });
   });
 });
+
+describe('MenuButton placement (stays on screen)', () => {
+  /** Fakes layout: the trigger at `triggerTop` (36 px tall), the popover `menuHeight` tall. */
+  function layout(triggerTop: number, menuHeight: number) {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const isTrigger = this.getAttribute('aria-haspopup') === 'menu';
+      const top = isTrigger ? triggerTop : 0;
+      const height = isTrigger ? 36 : menuHeight;
+      return {
+        top,
+        bottom: top + height,
+        height,
+        left: 0,
+        right: 0,
+        width: 0,
+        x: 0,
+        y: top,
+      } as DOMRect;
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const popover = () => screen.getByRole('menu').parentElement!;
+
+  it('opens below the trigger when it fits', () => {
+    layout(100, 200);
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    expect(popover()).toHaveAttribute('data-placement', 'down');
+    expect(popover().style.maxHeight).toBe('');
+  });
+
+  it('flips above the trigger near the bottom of the screen', () => {
+    // jsdom's window is 768 px tall: 20 px below the trigger, 700 px above it.
+    layout(712, 300);
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    expect(popover()).toHaveAttribute('data-placement', 'up');
+    expect(popover().style.maxHeight).toBe('');
+  });
+
+  it('scrolls when it fits neither way', () => {
+    layout(300, 2000);
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    // 420 px below (768 − 336 − 12 margin) beats 288 above (300 − 12): stays down, capped.
+    expect(popover()).toHaveAttribute('data-placement', 'down');
+    expect(popover().style.maxHeight).toBe('420px');
+  });
+});

@@ -621,6 +621,97 @@ test('limits: 30 lists and 300 items disable adding; a server limit error rolls 
   ).toBeDisabled();
 });
 
+// --- list menu placement -----------------------------------------------------------------------
+
+/**
+ * The open list menu and its last item ("מחיקת הרשימה") are fully inside the viewport and not
+ * covered or clipped (the top element at the item's centre is the item), and the item works.
+ * Checked without letting Playwright scroll the page first, which would hide a clipped menu. A
+ * menu that scrolls (max-height) is scrolled to its end first, as a user would.
+ */
+async function expectLastMenuItemReachable(
+  page: Page,
+  title: string,
+): Promise<{ placement: string | null; scrolls: boolean }> {
+  const label = t('lists.card.menu', { title });
+  await card(page, title).getByRole('button', { name: label, exact: true }).click();
+  const menu = page.getByRole('menu', { name: label, exact: true });
+  await expect(menu).toBeVisible();
+  // The popover around the menu: it carries the placement and is the scroll container.
+  const popover = menu.locator('xpath=..');
+  await expect(popover).toHaveAttribute('data-placement', /^(up|down)$/);
+  const placement = await popover.getAttribute('data-placement');
+  const last = menu.getByRole('menuitem', { name: t('lists.card.delete'), exact: true });
+  const scrolls = await popover.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollHeight > el.clientHeight + 1;
+  });
+  const viewport = page.viewportSize()!;
+  for (const [what, target] of [
+    ['menu', popover],
+    ['last item', last],
+  ] as const) {
+    const box = await target.boundingBox();
+    expect(box, `${what} has a box`).not.toBeNull();
+    expect(box!.y, `${what} top inside the viewport`).toBeGreaterThanOrEqual(-0.5);
+    expect(box!.x, `${what} left inside the viewport`).toBeGreaterThanOrEqual(-0.5);
+    expect(box!.y + box!.height, `${what} bottom inside the viewport`).toBeLessThanOrEqual(
+      viewport.height + 0.5,
+    );
+    expect(box!.x + box!.width, `${what} right inside the viewport`).toBeLessThanOrEqual(
+      viewport.width + 0.5,
+    );
+  }
+  const onTop = await last.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return hit !== null && el.contains(hit);
+  });
+  expect(onTop, 'the last menu item is not covered or clipped').toBe(true);
+
+  await last.click();
+  const confirm = page.getByRole('alertdialog', { name: t('lists.deleteConfirm.title') });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: t('common.cancel') }).click();
+  await expect(confirm).toBeHidden();
+  return { placement, scrolls };
+}
+
+test('the list menu fits the screen: short card, and a card at the bottom of the screen', async ({
+  page,
+  backend,
+  user,
+}) => {
+  const trip = backend.db.seedTrip(user, TRIPS.rome);
+  const store = backend.db.tripLists;
+  store.seedList(trip, { title: 'קצרה', kind: 'todo', items: ['אחד'] });
+  for (let i = 1; i <= 4; i += 1) {
+    store.seedList(trip, { title: `אמצע ${i}`, kind: 'packing', items: ['a', 'b', 'c', 'd'] });
+  }
+  store.seedList(trip, { title: 'בתחתית', kind: 'notes', items: ['אחד', 'שניים'] });
+  await openLists(page, trip);
+
+  // A short card (one item): the menu is taller than the card and must not be clipped by it.
+  await expectLastMenuItemReachable(page, 'קצרה');
+
+  // Phone (one column, the page scrolls): a short card whose menu button sits at the bottom of the
+  // screen. The menu opens upward or scrolls, and its last item can still be reached.
+  if (!isPhone(page)) return;
+  const trigger = card(page, 'בתחתית').getByRole('button', {
+    name: t('lists.card.menu', { title: 'בתחתית' }),
+    exact: true,
+  });
+  await trigger.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+  const box = await trigger.boundingBox();
+  const height = page.viewportSize()!.height;
+  expect(box!.y + box!.height, 'the menu button is near the bottom').toBeGreaterThan(height - 150);
+  const bottom = await expectLastMenuItemReachable(page, 'בתחתית');
+  expect(
+    bottom.placement === 'up' || bottom.scrolls,
+    `at the bottom the menu flips up or scrolls (placement ${bottom.placement})`,
+  ).toBe(true);
+});
+
 // --- offline ----------------------------------------------------------------------------------
 
 /** localStorage key of the persisted query cache (src/app/queryPersistence.ts). */

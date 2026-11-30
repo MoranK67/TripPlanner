@@ -243,10 +243,12 @@ export function ListCard({
       ref={cardRef}
       aria-labelledby={titleId}
       aria-describedby={kindId}
-      className="overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow-card)]"
+      // No overflow clipping here: the list and item menus open below their buttons and must be
+      // able to extend past the card (owner bug 30.11). The header band rounds its own corners.
+      className="rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow-card)]"
     >
       <header
-        className="flex items-start gap-2 py-1.5 ps-3.5 pe-1 text-block-ink"
+        className="flex items-start gap-2 rounded-t-[calc(var(--radius-card)-1px)] py-1.5 ps-3.5 pe-1 text-block-ink"
         style={{ backgroundColor: list.color }}
       >
         <span aria-hidden="true" className="mt-2 shrink-0 text-[17px] leading-none">
