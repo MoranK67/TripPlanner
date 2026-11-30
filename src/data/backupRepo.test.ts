@@ -1,4 +1,11 @@
-import { MAX_BACKUP_ACTIVITIES, MAX_BACKUP_TRIPS, type BackupTrip } from '@/domain';
+import {
+  MAX_BACKUP_ACTIVITIES,
+  MAX_BACKUP_LIST_ITEMS,
+  MAX_BACKUP_TRIPS,
+  MAX_ITEMS_PER_LIST,
+  MAX_LISTS_PER_TRIP,
+  type BackupTrip,
+} from '@/domain';
 import { createBackupRepo, toImportError, type BackupRepo } from './backupRepo';
 import { AppError } from './errors';
 import { RequestTimeoutError } from './timeoutFetch';
@@ -40,7 +47,7 @@ function importResult(counts: number[]) {
   };
 }
 
-const noLists = { lists: 0, listItems: 0, listFailures: [] };
+const noLists = { lists: 0, listItems: 0 };
 
 let mock: MockSupabase;
 let repo: BackupRepo;
@@ -480,10 +487,12 @@ describe('backupRepo — lists (LIST-6)', () => {
     checkable: false,
     items: [],
   };
-  const listsResult = (counts: number[]) => ({
-    lists: counts.map((count, i) => ({
-      list: tripListRow({ id: `list-${i + 1}` }),
-      item_count: count,
+  const withListCounts = (entries: [number, number, number][]) => ({
+    trips: entries.map(([activities, lists, items], i) => ({
+      trip: tripRow({ id: `trip-${i + 1}` }),
+      activity_count: activities,
+      list_count: lists,
+      list_item_count: items,
     })),
   });
 
@@ -512,11 +521,20 @@ describe('backupRepo — lists (LIST-6)', () => {
     ]);
   });
 
-  it('restores the lists of each trip after the trips, one call per trip with lists', async () => {
-    mock
-      .ok(importResult([2, 2, 2]))
-      .ok(listsResult([2, 0]))
-      .ok(listsResult([0]));
+  it('exportAll tolerates a missing lists embed (no plain TypeError)', async () => {
+    mock.ok([{ ...tripRow(), activities: [] }]);
+    const [trip] = await repo.exportAll();
+    expect(trip?.lists).toEqual([]);
+  });
+
+  it('restores the lists inside the one atomic import_trips call', async () => {
+    mock.ok(
+      withListCounts([
+        [2, 2, 2],
+        [2, 0, 0],
+        [2, 1, 0],
+      ]),
+    );
     const trips = [
       backupTrip({ lists: [packing, notes] }),
       backupTrip(),
@@ -527,77 +545,124 @@ describe('backupRepo — lists (LIST-6)', () => {
       activities: 6,
       lists: 3,
       listItems: 2,
-      listFailures: [],
     });
-    expect(mock.requests.map((r) => r.target)).toEqual([
-      'import_trips',
-      'import_trip_lists',
-      'import_trip_lists',
+    expect(mock.requests).toHaveLength(1);
+    expect(mock.requests[0]?.target).toBe('import_trips');
+    const payload = mock.requests[0]?.rpcArgs as { trips: Record<string, unknown>[] };
+    expect(payload.trips[0]?.lists).toEqual([
+      {
+        title: 'ציוד',
+        kind: 'packing',
+        color: '#CDE5FF',
+        checkable: true,
+        items: [
+          { text: 'מטען', checked: false },
+          { text: 'דרכון', checked: true },
+        ],
+      },
+      { title: 'נקודות', kind: 'notes', color: '#CDE5FF', checkable: false, items: [] },
     ]);
-    // The trips payload is unchanged (no lists key).
-    const tripsPayload = mock.requests[0]?.rpcArgs as { trips: Record<string, unknown>[] };
-    expect(tripsPayload.trips[0]).not.toHaveProperty('lists');
-    expect(mock.requests[1]?.rpcArgs).toEqual({
-      trip_id: 'trip-1',
-      lists: [
-        {
-          title: 'ציוד',
-          kind: 'packing',
-          color: '#CDE5FF',
-          checkable: true,
-          items: [
-            { text: 'מטען', checked: false },
-            { text: 'דרכון', checked: true },
-          ],
-        },
-        { title: 'נקודות', kind: 'notes', color: '#CDE5FF', checkable: false, items: [] },
+    // A trip without lists sends no lists key (the payload is as before LIST-6).
+    expect(payload.trips[1]).not.toHaveProperty('lists');
+    expect(payload.trips[2]?.lists).toHaveLength(1);
+  });
+
+  it.each<[string, string, string, number | null]>([
+    ['TP_VALIDATION', 'trip:2:lists', 'lists', 1],
+    ['TP_VALIDATION', 'trip:1:list:3', 'list:3', 0],
+    ['TP_VALIDATION', 'trip:1:list:3:title', 'list:3:title', 0],
+    ['TP_VALIDATION', 'trip:2:list:1:checkable', 'list:1:checkable', 1],
+    ['TP_VALIDATION', 'trip:1:list:2:item:4', 'list:2:item:4', 0],
+    ['TP_VALIDATION', 'trip:1:list:2:item:4:checked', 'list:2:item:4:checked', 0],
+    ['TP_LIMIT', 'trip:2:too_many_lists', 'too_many_lists', 1],
+    ['TP_LIMIT', 'trip:1:list:5:too_many_items', 'list:5:too_many_items', 0],
+    ['TP_LIMIT', 'too_many_list_items_total', 'too_many_list_items_total', null],
+  ])('maps %s %s → reason %s, trip %s', async (message, details, reason, tripIndex) => {
+    mock.fail({ message, code: 'P0001', details });
+    const error = await rejection(repo.importAll([backupTrip()]));
+    expect(error).toMatchObject({ kind: 'validation', code: message, reason });
+    expect(error.location).toEqual(tripIndex === null ? null : { tripIndex, activityIndex: null });
+  });
+
+  it('a network error after sending is not retryable (it may have committed)', async () => {
+    mock.throws(new TypeError('Failed to fetch'));
+    const error = await rejection(repo.importAll([backupTrip({ lists: [packing] })]));
+    expect(error).toMatchObject({ kind: 'network', retryable: false });
+    expect(mock.requests).toHaveLength(1);
+  });
+
+  describe('pre-check before any request (same words as the RPC, trip location)', () => {
+    it.each<[BackupTrip['lists'], string]>([
+      [[{ ...packing, title: ' ' }], 'list:1:title'],
+      [[notes, { ...packing, kind: 'x' as 'todo' }], 'list:2:kind'],
+      [[{ ...packing, color: 'red' }], 'list:1:color'],
+      [
+        [
+          {
+            ...packing,
+            items: [
+              { text: 'a', checked: false },
+              { text: '', checked: false },
+            ],
+          },
+        ],
+        'list:1:item:2:text',
       ],
+      [Array.from({ length: MAX_LISTS_PER_TRIP + 1 }, () => notes), 'too_many_lists'],
+      [
+        [
+          {
+            ...packing,
+            items: Array.from({ length: MAX_ITEMS_PER_LIST + 1 }, () => ({
+              text: 'a',
+              checked: false,
+            })),
+          },
+        ],
+        'list:1:too_many_items',
+      ],
+    ])('(%#) → %s', async (lists, reason) => {
+      const error = await rejection(repo.importAll([backupTrip(), backupTrip({ lists })]));
+      expect(error).toMatchObject({ kind: 'validation', reason });
+      expect(error.location).toEqual({ tripIndex: 1, activityIndex: null });
+      expect(mock.requests).toHaveLength(0);
     });
-    expect(mock.requests[2]?.rpcArgs).toMatchObject({ trip_id: 'trip-3' });
-  });
 
-  it('a failed lists step does not reject: the trip is reported and later trips still run', async () => {
-    mock
-      .ok(importResult([2, 2]))
-      .throws(new TypeError('Failed to fetch'))
-      .ok(listsResult([0]));
-    const result = await repo.importAll([
-      backupTrip({ lists: [packing] }),
-      backupTrip({ lists: [notes] }),
-    ]);
-    expect(result).toMatchObject({ trips: 2, lists: 1, listItems: 0 });
-    expect(result.listFailures).toHaveLength(1);
-    const failure = result.listFailures?.[0];
-    expect(failure).toMatchObject({ tripIndex: 0, tripId: 'trip-1' });
-    // A network error may hide a commit: never offered as a blind retry.
-    expect(failure?.error).toMatchObject({ kind: 'network', retryable: false });
-  });
-
-  it('a failed lists step keeps a server reason, normalized like listsRepo.importMany', async () => {
-    mock
-      .ok(importResult([2]))
-      .fail({ message: 'TP_LIMIT', code: 'P0001', details: 'too_many_list_items', hint: 'list:1' });
-    const result = await repo.importAll([backupTrip({ lists: [packing] })]);
-    expect(result.listFailures?.[0]?.error).toMatchObject({
-      kind: 'validation',
-      reason: 'list:1:too_many_items',
+    it('checks the lists after the activities, as the RPC does', async () => {
+      const badActivity = {
+        name: ' ',
+        durationMinutes: 60,
+        color: '#FFD6E0',
+        placement: null,
+        tag: null,
+      };
+      const error = await rejection(
+        repo.importAll([
+          backupTrip({ activities: [badActivity], lists: [{ ...packing, title: '' }] }),
+        ]),
+      );
+      expect(error.reason).toBe('name');
+      expect(error.location).toEqual({ tripIndex: 0, activityIndex: 0 });
     });
-  });
 
-  it('reports a trip missing from the server result instead of dropping its lists', async () => {
-    mock.ok(importResult([2]));
-    const result = await repo.importAll([backupTrip(), backupTrip({ lists: [notes] })]);
-    expect(result.listFailures).toEqual([
-      { tripIndex: 1, tripId: '', error: expect.objectContaining({ reason: 'invalid_response' }) },
-    ]);
-  });
+    it('an empty lists array is fine (sent without lists)', async () => {
+      mock.ok(withListCounts([[2, 0, 0]]));
+      await repo.importAll([backupTrip({ lists: [] })]);
+      const payload = mock.requests[0]?.rpcArgs as { trips: Record<string, unknown>[] };
+      expect(payload.trips[0]).not.toHaveProperty('lists');
+    });
 
-  it('pre-checks the lists before any request (reason lists, trip location)', async () => {
-    const error = await rejection(
-      repo.importAll([backupTrip(), backupTrip({ lists: [{ ...packing, title: ' ' }] })]),
-    );
-    expect(error).toMatchObject({ kind: 'validation', reason: 'lists' });
-    expect(error.location).toEqual({ tripIndex: 1, activityIndex: null });
-    expect(mock.requests).toHaveLength(0);
+    it('rejects more than MAX_BACKUP_LIST_ITEMS list items in all', async () => {
+      const full = {
+        ...packing,
+        items: Array.from({ length: MAX_ITEMS_PER_LIST }, () => ({ text: 'a', checked: false })),
+      };
+      const perTrip = Array.from({ length: MAX_LISTS_PER_TRIP }, () => full); // 9000 items
+      const trips = [perTrip, perTrip, perTrip].map((lists) => backupTrip({ lists }));
+      const error = await rejection(repo.importAll(trips));
+      expect(error).toMatchObject({ reason: 'too_many_list_items_total', location: null });
+      expect(MAX_BACKUP_LIST_ITEMS).toBe(20_000);
+      expect(mock.requests).toHaveLength(0);
+    });
   });
 });

@@ -7,6 +7,7 @@
 
 import {
   MAX_BACKUP_ACTIVITIES,
+  MAX_BACKUP_LIST_ITEMS,
   MAX_BACKUP_TRIPS,
   MAX_IMPORT_ROWS,
   isHexColor,
@@ -93,7 +94,9 @@ export function assertPlacementTarget(target: Placement): void {
  *   per trip: 'name', TripWindowError, 'color_cursor' — location { tripIndex, null };
  *   per activity: 'name', 'duration_minutes', 'color', 'scheduled_date', 'start_minute' —
  *   location { tripIndex, activityIndex }.
- * per trip lists (LIST-6): any problem → 'lists' — location { tripIndex, null }.
+ * 'too_many_list_items_total' — no location; per trip lists (LIST-6), after its activities:
+ * 'too_many_lists', 'list:<n>:title|kind|color|too_many_items', 'list:<n>:item:<m>:text' —
+ * location { tripIndex, null }.
  * Placements are only checked for well-formedness; window and overlap are the RPC's job
  * (`parseBackup` has already sent bad placements to the bank).
  */
@@ -102,6 +105,10 @@ export function assertBackupTrips(trips: readonly BackupTrip[]): void {
   if (trips.length > MAX_BACKUP_TRIPS) fail('too_many_trips');
   const activityCount = trips.reduce((sum, trip) => sum + trip.activities.length, 0);
   if (activityCount > MAX_BACKUP_ACTIVITIES) fail('too_many_activities');
+  const listItemCount = trips
+    .flatMap((trip) => trip.lists ?? [])
+    .reduce((sum, list) => sum + list.items.length, 0);
+  if (listItemCount > MAX_BACKUP_LIST_ITEMS) fail('too_many_list_items_total');
 
   trips.forEach((trip, tripIndex) => {
     const tripAt = { tripIndex, activityIndex: null };
@@ -109,16 +116,6 @@ export function assertBackupTrips(trips: readonly BackupTrip[]): void {
     const windowError = validateTripWindow(trip.window);
     if (windowError !== null) fail(windowError, tripAt);
     if (!Number.isInteger(trip.colorCursor) || trip.colorCursor < 0) fail('color_cursor', tripAt);
-
-    // LIST-6: `parseBackup` has already cleaned the lists; anything still unusable is reported
-    // as 'lists' on the trip, before any request.
-    if (trip.lists && trip.lists.length > 0) {
-      try {
-        assertImportLists(trip.lists);
-      } catch {
-        fail('lists', tripAt);
-      }
-    }
 
     trip.activities.forEach((activity, activityIndex) => {
       const at = { tripIndex, activityIndex };
@@ -129,6 +126,11 @@ export function assertBackupTrips(trips: readonly BackupTrip[]): void {
         if (!isValidStartMinute(activity.placement.startMinute)) fail('start_minute', at);
       }
     });
+
+    // LIST-6, after the activities as in the RPC: the same reasons as `import_trip_lists`
+    // ('too_many_lists', 'list:<n>:…'), with the trip location. An empty array is fine here.
+    const listError = trip.lists && trip.lists.length > 0 ? importListsError(trip.lists) : null;
+    if (listError !== null) fail(listError, tripAt);
   });
 }
 
@@ -177,14 +179,20 @@ export function assertListItemInput(input: TripListItemInput): void {
  */
 export function assertImportLists(lists: readonly TripListImportInput[]): void {
   if (lists.length === 0) fail('lists');
-  if (lists.length > MAX_LISTS_PER_TRIP) fail('too_many_lists');
-  lists.forEach((list, index) => {
+  const error = importListsError(lists);
+  if (error !== null) fail(error);
+}
+
+/** First problem of a non-empty `lists` payload, as the RPC words it, or `null`. */
+function importListsError(lists: readonly TripListImportInput[]): string | null {
+  if (lists.length > MAX_LISTS_PER_TRIP) return 'too_many_lists';
+  for (const [index, list] of lists.entries()) {
     const at = `list:${index + 1}`;
     const error = listFieldError(list);
-    if (error !== null) fail(`${at}:${error}`);
-    if (list.items.length > MAX_ITEMS_PER_LIST) fail(`${at}:too_many_items`);
-    list.items.forEach((item, itemIndex) => {
-      if (itemFieldError(item) !== null) fail(`${at}:item:${itemIndex + 1}:text`);
-    });
-  });
+    if (error !== null) return `${at}:${error}`;
+    if (list.items.length > MAX_ITEMS_PER_LIST) return `${at}:too_many_items`;
+    const bad = list.items.findIndex((item) => itemFieldError(item) !== null);
+    if (bad >= 0) return `${at}:item:${bad + 1}:text`;
+  }
+  return null;
 }

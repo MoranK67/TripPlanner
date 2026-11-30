@@ -8,28 +8,18 @@
 // timeout may hide a commit, so it is reported with `retryable: false` — the UI must tell the
 // user to check the trips list before importing again.
 //
-// Lists (LIST-6): import_trips does not take lists, so after it commits, each trip's lists are
-// restored with one `import_trip_lists` call per trip (atomic per trip). That step is NOT atomic
-// with the trips: a failure there leaves the trip without (some of) its lists. Such failures do
-// not reject `importAll` (the trips are stored, so a rejection would invite a duplicate import);
-// they are returned in `listFailures`.
+// Lists (LIST-6): each trip's lists travel inside the same `import_trips` call (one
+// transaction with the trips and activities), so a restore is still all-or-nothing.
 
 import type { BackupSourceTrip, BackupTrip } from '@/domain';
-import { AppError, toAppError, type AppErrorLocation } from './errors';
+import { AppError, type AppErrorLocation } from './errors';
 import { runDb, safeClientGetter } from './execute';
+import { tripListWithItemsFromRow, type TripListWithItemsRow } from './listMapping';
 import {
-  importedListsFromJson,
-  importListsFromInputs,
-  tripListWithItemsFromRow,
-} from './listMapping';
-import { toListImportError } from './listsRepo';
-import {
-  importedTripIdsFromJson,
   importTripsCountsFromJson,
   importTripsFromBackup,
   tripWithActivitiesFromRow,
   type ImportTripsCounts,
-  type ListRestoreFailure,
 } from './mapping';
 import { getSupabase, type TypedSupabaseClient } from './supabaseClient';
 import { assertBackupTrips } from './validation';
@@ -43,30 +33,34 @@ export interface BackupRepo {
    */
   exportAll(): Promise<BackupSourceTrip[]>;
   /**
-   * Creates every trip of a parsed backup (`parseBackup(...).trips`) with its activities, in one
-   * transaction: either everything is stored or nothing is. Never touches existing trips.
+   * Creates every trip of a parsed backup (`parseBackup(...).trips`) with its activities and lists
+   * (LIST-6), in one transaction: either everything is stored or nothing is. Never touches
+   * existing trips. Resolves with the created counts, `lists` and `listItems` always set.
    *
    * Errors (AppError). `location` holds 0-based indexes into `trips` (not file indexes: trips
    * the parser skipped are not in `trips`); `reason` is the bare code:
-   *   - validation, no location: 'trips' (empty), 'too_many_trips', 'too_many_activities';
+   *   - validation, no location: 'trips' (empty), 'too_many_trips', 'too_many_activities',
+   *     'too_many_list_items_total' (more than MAX_BACKUP_LIST_ITEMS list items in all);
    *   - validation, trip location: 'name', a TripWindowError, 'color_cursor', 'trip' (malformed);
    *   - validation, activity location: 'name', 'duration_minutes', 'color', 'scheduled_date',
    *     'start_minute', 'item' (malformed);
+   *   - validation, trip location, a list of that trip (LIST-6; the same words as
+   *     `listsRepo.importMany`, 1-based list / item numbers): 'lists', 'too_many_lists',
+   *     'list:<n>', 'list:<n>:title|kind|color|checkable|items|too_many_items',
+   *     'list:<n>:item:<m>', 'list:<n>:item:<m>:text|checked';
    *   - conflict_overlap ('overlap') / out_of_range ('outside_trip_window'), activity location;
    *   - network (reason 'timeout' after the 15 s deadline), retryable false — see above;
    *   - auth_expired, unknown as for any request.
-   * Validation errors are also raised before the request by the same rules (`assertBackupTrips`;
-   * a bad list gives reason 'lists' with the trip location).
-   *
-   * Lists (LIST-6): after the trips are stored, each trip's lists are added with
-   * `import_trip_lists`, trip by trip. The result counts them (`lists`, `listItems`); a trip whose
-   * lists failed is reported in `listFailures` (its trip and activities are stored) and the
-   * other trips still get theirs. The promise only rejects for errors of the trips step.
+   * Validation errors are also raised before the request by the same rules (`assertBackupTrips`).
    */
   importAll(trips: readonly BackupTrip[]): Promise<ImportTripsCounts>;
 }
 
-/** `trip:<n>[:item:<m>][:<reason>]` (1-based) in TP_VALIDATION details. */
+/**
+ * `trip:<n>[:item:<m>][:<reason>]` (1-based) in TP_VALIDATION details, and in the per-trip
+ * TP_LIMIT details of LIST-6 (`trip:<n>:too_many_lists`, `trip:<n>:list:<k>:too_many_items`).
+ * List details keep their `list:<k>…` part as the reason.
+ */
 const VALIDATION_DETAIL = /^trip:(\d+)(?::item:(\d+))?(?::(.+))?$/;
 /** `trip:<n>:item:<m> …` (1-based; 0 = not inside a trip / item) in TP_OVERLAP/OUT_OF_RANGE hints. */
 const PLACEMENT_HINT = /^trip:(\d+):item:(\d+)\b/;
@@ -105,7 +99,7 @@ export function toImportError(error: AppError): AppError {
     // The request may have reached the server and committed: never offer a blind retry.
     return error.retryable ? withChanges(error, { retryable: false }) : error;
   }
-  if (error.code === 'TP_VALIDATION' && error.reason !== null) {
+  if ((error.code === 'TP_VALIDATION' || error.code === 'TP_LIMIT') && error.reason !== null) {
     const match = VALIDATION_DETAIL.exec(error.reason);
     if (match) {
       const [, trip = '', item, reason] = match;
@@ -144,7 +138,8 @@ export function createBackupRepo(getClient: () => TypedSupabaseClient): BackupRe
       );
       return (rows ?? []).map(({ trip_lists: lists, ...row }) => ({
         ...tripWithActivitiesFromRow(row),
-        lists: lists.map(tripListWithItemsFromRow),
+        // A missing embed (older server, schema cache) must not throw a plain TypeError.
+        lists: ((lists as TripListWithItemsRow[] | undefined) ?? []).map(tripListWithItemsFromRow),
       }));
     },
 
@@ -157,40 +152,7 @@ export function createBackupRepo(getClient: () => TypedSupabaseClient): BackupRe
           throw error instanceof AppError ? toImportError(error) : error;
         },
       );
-      const counts = importTripsCountsFromJson(json);
-      const tripIds = importedTripIdsFromJson(json);
-
-      let lists = 0;
-      let listItems = 0;
-      const listFailures: ListRestoreFailure[] = [];
-      for (const [tripIndex, trip] of trips.entries()) {
-        if (!trip.lists || trip.lists.length === 0) continue;
-        const tripId = tripIds[tripIndex];
-        if (tripId === undefined) {
-          // The server returned fewer trips than sent: report it rather than drop the lists.
-          const error = new AppError('unknown', { reason: 'invalid_response', cause: json });
-          listFailures.push({ tripIndex, tripId: '', error });
-          continue;
-        }
-        const payload = importListsFromInputs(trip.lists);
-        try {
-          const result = await runDb(db, () =>
-            db.rpc('import_trip_lists', { trip_id: tripId, lists: payload }),
-          );
-          const created = importedListsFromJson(result);
-          lists += created.length;
-          listItems += created.reduce((sum, entry) => sum + entry.itemCount, 0);
-        } catch (error) {
-          const appError = error instanceof AppError ? toListImportError(error) : toAppError(error);
-          // A network error may hide a commit: never offer a blind retry.
-          const reported =
-            appError.kind === 'network' && appError.retryable
-              ? withChanges(appError, { retryable: false })
-              : appError;
-          listFailures.push({ tripIndex, tripId, error: reported });
-        }
-      }
-      return { ...counts, lists, listItems, listFailures };
+      return importTripsCountsFromJson(json);
     },
   };
 }

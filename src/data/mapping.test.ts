@@ -439,12 +439,35 @@ describe('backup mapping', () => {
           { trip: tripRow({ id: 'trip-2' }), activity_count: 0 },
         ],
       }),
-    ).toEqual({ trips: 2, activities: 3 });
-    expect(importTripsCountsFromJson({ trips: [] })).toEqual({ trips: 0, activities: 0 });
+    ).toEqual({ trips: 2, activities: 3, lists: 0, listItems: 0 });
+    expect(importTripsCountsFromJson({ trips: [] })).toEqual({
+      trips: 0,
+      activities: 0,
+      lists: 0,
+      listItems: 0,
+    });
+  });
+
+  it('importTripsCountsFromJson sums the list counts (LIST-6)', () => {
+    expect(
+      importTripsCountsFromJson({
+        trips: [
+          { trip: tripRow(), activity_count: 1, list_count: 2, list_item_count: 7 },
+          { trip: tripRow({ id: 'trip-2' }), activity_count: 0, list_count: 1, list_item_count: 0 },
+        ],
+      }),
+    ).toEqual({ trips: 2, activities: 1, lists: 3, listItems: 7 });
   });
 
   it('importTripsCountsFromJson rejects an unexpected shape', () => {
-    for (const json of [null, [], { trips: {} }, { trips: [{ trip: tripRow() }] }]) {
+    for (const json of [
+      null,
+      [],
+      { trips: {} },
+      { trips: [{ trip: tripRow() }] },
+      { trips: [{ trip: tripRow(), activity_count: 0, list_count: '1' }] },
+      { trips: [{ trip: tripRow(), activity_count: 0, list_count: 1, list_item_count: null }] },
+    ]) {
       expect(() => importTripsCountsFromJson(json)).toThrow(AppError);
     }
   });

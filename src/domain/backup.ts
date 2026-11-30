@@ -34,7 +34,8 @@
 // Version 2 (FEAT-2) added `tag`. Version 1 files (no tags) are still read; their activities get
 // `tag: null`. A version-2 activity without the `tag` key also gets `null`.
 // Version 3 (LIST-6) added the optional `lists` of a trip, written only when the trip has lists;
-// items are in display order (unchecked first). Older files have no lists and still restore.
+// items are in position order (not display order), so a restore, which numbers them 1..n in
+// file order, keeps a checked item's original place. Older files have no lists and still restore.
 // No ids: an import always creates new rows. Placed activities come first (timetable order),
 // then the bank in bank order; bank order is the order of the unplaced entries.
 //
@@ -138,7 +139,7 @@ export interface BackupListItem {
   checked: boolean;
 }
 
-/** A trip list in a backup (LIST-6). Items in display order; positions are not kept. */
+/** A trip list in a backup (LIST-6). Items in position order (their order is the position). */
 export interface BackupList {
   /** Normalized, valid title. */
   title: string;
@@ -674,7 +675,7 @@ export function parseBackup(text: string): BackupParseResult {
 /**
  * A stored trip in backup shape: placed activities first in timetable order, then the bank in
  * bank order (so the bank order survives an import that appends in file order). Lists (LIST-6)
- * in page order with their items in display order; `lists` is left out when there are none.
+ * in page order with their items in position order; `lists` is left out when there are none.
  */
 export function toBackupTrip({ trip, activities, lists }: BackupSourceTrip): BackupTrip {
   const placed = activities
@@ -708,7 +709,8 @@ export function toBackupTrip({ trip, activities, lists }: BackupSourceTrip): Bac
       kind: list.kind,
       color: normalizeHexColor(list.color),
       checkable: list.checkable,
-      items: orderListItems(items, list.checkable).map((i) => ({
+      // Position order, not display order: unchecking after a restore restores the place.
+      items: orderListItems(items, false).map((i) => ({
         text: i.text,
         checked: i.checked,
       })),

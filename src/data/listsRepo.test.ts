@@ -431,6 +431,14 @@ describe('listsRepo.importMany', () => {
     );
   });
 
+  it('a network error after sending is not retryable (it may have committed)', async () => {
+    mock.throws(new TypeError('Failed to fetch'));
+    expect(await rejection(repo.importMany('trip-1', input))).toMatchObject({
+      kind: 'network',
+      retryable: false,
+    });
+  });
+
   it('rejects a malformed result as an invalid response', async () => {
     mock.ok({ lists: [{ list: { id: 'x' }, item_count: 1 }] }).ok({ nope: true });
     expect((await rejection(repo.importMany('trip-1', input))).reason).toBe('invalid_response');
@@ -440,8 +448,10 @@ describe('listsRepo.importMany', () => {
 
 describe('toListImportError', () => {
   it('leaves other errors unchanged', () => {
-    const network = new AppError('network', { retryable: true });
-    expect(toListImportError(network)).toBe(network);
+    const aborted = new AppError('network', { reason: 'aborted', retryable: false });
+    expect(toListImportError(aborted)).toBe(aborted);
+    const timeout = new AppError('network', { reason: 'timeout', retryable: true });
+    expect(toListImportError(timeout)).toMatchObject({ reason: 'timeout', retryable: false });
     const noHint = new AppError('validation', { code: 'TP_LIMIT', reason: 'too_many_list_items' });
     expect(toListImportError(noHint)).toBe(noHint);
   });

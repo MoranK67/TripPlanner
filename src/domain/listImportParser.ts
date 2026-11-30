@@ -81,7 +81,8 @@ export interface ListImportOptions {
 
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
 const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
-const HEADER = /^#+\s*(.*)$/;
+// A run of # alone, or followed by a space and the title: #1 priority or #hashtag is not a header.
+const HEADER = /^#+(?:\s+(.*))?$/;
 // Markdown horizontal rules (`---`, `***`, `___`, `===`), ignored like blank lines.
 const RULE = /^([-*_=])(\s*\1){2,}$/;
 // Code fences (```, ```markdown, ~~~), which chats put around a copyable answer.
@@ -265,7 +266,8 @@ function newDraft(title: string, explicitTitle: boolean, line: number | null): D
 /**
  * Parses pasted AI text into lists (LIST-8). Pure and deterministic; safe to call on every
  * keystroke of the live preview (linear in the text length).
- * - `#` (any number) starts a list; the text after it is the title (empty → the kind's name).
+ * - `#` (any number, then a space) starts a list; the text after it is the title (none → the
+ *   kind's name). `#1 priority` or `#hashtag` (no space) is not a header.
  * - Lines before the first header form one list titled with the chosen kind's Hebrew name.
  * - Every other non-blank line is an item; bullets, numbering and task boxes are removed, and
  *   `[x]` marks it checked. Blank lines, horizontal rules and code fences are ignored.

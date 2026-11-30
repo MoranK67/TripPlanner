@@ -95,7 +95,8 @@ export interface ListsRepo {
    * existing ones, items in order. Results in input order.
    * Errors (nothing stored): validation — 'lists', 'too_many_lists' (counting existing lists),
    * 'list:<n>:title|kind|color|checkable|items|too_many_items', 'list:<n>:item:<m>:text|checked'
-   * (1-based); not_found (trip).
+   * (1-based); not_found (trip); network with `retryable: false` (it may have committed —
+   * refetch the trip's lists before importing again).
    */
   importMany(tripId: string, lists: readonly TripListImportInput[]): Promise<ImportedTripList[]>;
 }
@@ -112,9 +113,20 @@ function hintOf(cause: unknown): string | null {
 /**
  * Normalizes an `import_trip_lists` error: the over-300-items limit is always reported as
  * `list:<n>:too_many_items`. Current servers send that detail; earlier ones sent
- * `too_many_list_items` with `list:<n>` in the hint.
+ * `too_many_list_items` with `list:<n>` in the hint. A network error (or timeout) after the
+ * request was sent may hide a commit, so it is never offered as a blind retry (as
+ * `backupRepo.importAll`): `retryable: false`; the UI should refetch the lists first.
  */
 export function toListImportError(error: AppError): AppError {
+  if (error.kind === 'network' && error.retryable) {
+    return new AppError(error.kind, {
+      reason: error.reason,
+      retryable: false,
+      code: error.code,
+      status: error.status,
+      cause: error.cause,
+    });
+  }
   if (error.code !== 'TP_LIMIT' || error.reason !== 'too_many_list_items') return error;
   const list = LIST_HINT.exec(hintOf(error.cause) ?? '')?.[1];
   if (list === undefined) return error;

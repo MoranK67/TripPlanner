@@ -113,8 +113,23 @@ describe('parseListImport', () => {
   });
 
   it('accepts any number of #, closing #, a trailing colon and bold', () => {
-    const text = ['### **ציוד:** ##', '- a', '#משימות', '- b'].join('\n');
+    const text = ['### **ציוד:** ##', '- a', '#  משימות', '- b'].join('\n');
     expect(parseListImport(text, 'todo').lists.map((l) => l.title)).toEqual(['ציוד', 'משימות']);
+  });
+
+  it.each(['#1 priority', '#hashtag', '##כותרת'])(
+    '%j (no space after the #) is an item, not a header',
+    (line) => {
+      // Plain line first: a plain line before the list's first marked item is an item.
+      const result = parseListImport(['# רשימה', line, `- ${line}`].join('\n'), 'todo');
+      expect(result.lists).toHaveLength(1);
+      expect(result.lists[0]?.items).toEqual([open(line), open(line)]);
+    },
+  );
+
+  it('a lone run of # is a header without a title', () => {
+    const result = parseListImport(['###', '- a'].join('\n'), 'packing');
+    expect(result.lists[0]).toMatchObject({ title: 'ציוד לטיול', line: 1 });
   });
 
   it('uses the kind name for an empty header', () => {

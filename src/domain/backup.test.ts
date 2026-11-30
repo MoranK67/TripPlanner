@@ -773,7 +773,7 @@ function listWarningCodes(result: BackupParseResult) {
 describe('backup lists (LIST-6)', () => {
   const now = new Date('2026-11-14T08:30:00.000Z');
 
-  it('toBackupTrip: lists in page order, items in display order, no ids', () => {
+  it('toBackupTrip: lists in page order, items in position order (not display order), no ids', () => {
     const source: BackupSourceTrip = {
       ...stored,
       lists: [
@@ -791,10 +791,11 @@ describe('backup lists (LIST-6)', () => {
         kind: 'todo',
         color: '#CDE5FF',
         checkable: true,
+        // The checked item keeps its first place, so unchecking it after a restore puts it back.
         items: [
+          { text: 'נבדק', checked: true },
           { text: 'ראשון', checked: false },
           { text: 'שני', checked: false },
-          { text: 'נבדק', checked: true },
         ],
       },
       {

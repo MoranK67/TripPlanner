@@ -25,6 +25,7 @@ import {
 } from '@/domain';
 import type { Database, Json } from './database.types';
 import { AppError } from './errors';
+import { importListsFromInputs, type ImportListJson } from './listMapping';
 
 type PublicSchema = Database['public'];
 export type TripRow = PublicSchema['Tables']['trips']['Row'];
@@ -110,7 +111,7 @@ export interface ImportTripActivityJson {
 
 /** One trip of the `import_trips` payload (see the header of the M6 import migration). */
 export interface ImportTripJson {
-  [key: string]: Json;
+  [key: string]: Json | undefined;
   name: string;
   start_date: string;
   start_minute: number;
@@ -118,32 +119,20 @@ export interface ImportTripJson {
   end_minute: number;
   color_cursor: number;
   activities: ImportTripActivityJson[];
+  /** LIST-6: the trip's lists, sent only when it has some (same shape as import_trip_lists). */
+  lists?: ImportListJson[];
 }
 
-/** `import_trips` result, summed: how many trips and activities were created. */
+/** `import_trips` result, summed: how many trips, activities, lists and list items were created. */
 export interface ImportTripsCounts {
   trips: number;
   activities: number;
   /**
-   * LIST-6: lists and list items restored after the trips (always set by `backupRepo.importAll`;
-   * optional only so older callers and fixtures stay valid).
+   * LIST-6: lists and list items created with the trips (same transaction). Always set by
+   * `backupRepo.importAll`; optional only so older callers and fixtures stay valid.
    */
   lists?: number;
   listItems?: number;
-  /**
-   * LIST-6: trips whose lists could not be restored. The trips themselves (and their activities)
-   * are stored; only their lists are missing. Empty when everything was restored.
-   */
-  listFailures?: ListRestoreFailure[];
-}
-
-/** One trip whose lists were not restored (LIST-6, see `backupRepo.importAll`). */
-export interface ListRestoreFailure {
-  /** 0-based index into the `trips` passed to `importAll`. */
-  tripIndex: number;
-  /** The created trip. */
-  tripId: string;
-  error: AppError;
 }
 
 /** A `trips` row with its embedded activities (`select('*, activities(*)')`). */
@@ -338,6 +327,8 @@ export function importTripsFromBackup(trips: readonly BackupTrip[]): ImportTripJ
       start_minute: activity.placement?.startMinute ?? null,
       tag: normalizeTag(activity.tag),
     })),
+    // LIST-6: only when the trip has lists, so older payloads stay byte-identical.
+    ...(trip.lists && trip.lists.length > 0 ? { lists: importListsFromInputs(trip.lists) } : {}),
   }));
 }
 
@@ -408,26 +399,27 @@ export function tripWindowUpdateFromJson(json: Json | null): { trip: Trip; moved
 }
 
 /**
- * `import_trips` returns jsonb `{ trips: [{ trip: <trips row>, activity_count: <int> }] }`
- * (DEC-033). Only the counts are needed: the caller refetches the trips list.
+ * `import_trips` returns jsonb `{ trips: [{ trip: <trips row>, activity_count: <int>,
+ * list_count: <int>, list_item_count: <int> }] }` (DEC-033, LIST-6). Only the counts are needed:
+ * the caller refetches the trips list. A server without the list keys counts 0 lists.
  */
-export function importTripsCountsFromJson(json: Json | null): ImportTripsCounts {
+export function importTripsCountsFromJson(json: Json | null): Required<ImportTripsCounts> {
   if (!isRecord(json) || !Array.isArray(json.trips)) throw invalidResponse(json);
   let activities = 0;
+  let lists = 0;
+  let listItems = 0;
+  const optionalCount = (value: unknown): number | null =>
+    value === undefined ? 0 : isInteger(value) ? value : null;
   for (const entry of json.trips) {
     if (!isRecord(entry) || !isTripRowJson(entry.trip) || !isInteger(entry.activity_count)) {
       throw invalidResponse(json);
     }
+    const listCount = optionalCount(entry.list_count);
+    const itemCount = optionalCount(entry.list_item_count);
+    if (listCount === null || itemCount === null) throw invalidResponse(json);
     activities += entry.activity_count;
+    lists += listCount;
+    listItems += itemCount;
   }
-  return { trips: json.trips.length, activities };
-}
-
-/** Ids of the trips `import_trips` created, in input order (LIST-6: to restore their lists). */
-export function importedTripIdsFromJson(json: Json | null): string[] {
-  if (!isRecord(json) || !Array.isArray(json.trips)) throw invalidResponse(json);
-  return json.trips.map((entry) => {
-    if (!isRecord(entry) || !isTripRowJson(entry.trip)) throw invalidResponse(json);
-    return entry.trip.id;
-  });
+  return { trips: json.trips.length, activities, lists, listItems };
 }

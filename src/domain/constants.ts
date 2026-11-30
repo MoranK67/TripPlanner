@@ -52,6 +52,8 @@ export const MAX_IMPORT_ROWS = 200;
 export const MAX_BACKUP_TRIPS = 50;
 /** Most activities (all trips together) one backup file may import. Mirrored by the RPC. */
 export const MAX_BACKUP_ACTIVITIES = 2000;
+/** Most list items (all trips and lists together) one backup file may import (LIST-6). Mirrored by the RPC. */
+export const MAX_BACKUP_LIST_ITEMS = 20_000;
 /** Larger backup text is refused before `JSON.parse` (characters, ~5 MB). */
 export const MAX_BACKUP_TEXT_LENGTH = 5_000_000;
 
