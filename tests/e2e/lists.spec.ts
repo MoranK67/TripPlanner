@@ -639,7 +639,7 @@ async function expectLastMenuItemReachable(
   await expect(menu).toBeVisible();
   // The popover around the menu: it carries the placement and is the scroll container.
   const popover = menu.locator('xpath=..');
-  await expect(popover).toHaveAttribute('data-placement', /^(up|down)$/);
+  await expect(popover).toHaveAttribute('data-placement', /^(down|up|shifted|scroll)$/);
   const placement = await popover.getAttribute('data-placement');
   const last = menu.getByRole('menuitem', { name: t('lists.card.delete'), exact: true });
   const scrolls = await popover.evaluate((el) => {
@@ -707,10 +707,86 @@ test('the list menu fits the screen: short card, and a card at the bottom of the
   expect(box!.y + box!.height, 'the menu button is near the bottom').toBeGreaterThan(height - 150);
   const bottom = await expectLastMenuItemReachable(page, 'בתחתית');
   expect(
-    bottom.placement === 'up' || bottom.scrolls,
-    `at the bottom the menu flips up or scrolls (placement ${bottom.placement})`,
+    bottom.placement !== 'down',
+    `at the bottom the menu does not open downward (placement ${bottom.placement})`,
   ).toBe(true);
 });
+
+/**
+ * Every item of an open menu (menuitem and menuitemradio): its centre is inside the window and
+ * the top element there belongs to the item, so nothing (a card, <main>'s scroll area, another
+ * layer) clips or covers it. A scrolling menu is scrolled to each item first, as a user would.
+ */
+async function expectEveryMenuItemReachable(menu: Locator): Promise<void> {
+  const items = menu.locator('[role="menuitem"], [role="menuitemradio"]');
+  const count = await items.count();
+  expect(count, 'the menu has items').toBeGreaterThan(0);
+  for (let i = 0; i < count; i += 1) {
+    const result = await items.nth(i).evaluate((el) => {
+      el.scrollIntoView({ block: 'nearest' });
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      const inside = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+      const hit = document.elementFromPoint(x, y);
+      return {
+        name: el.textContent?.trim() ?? '',
+        inside,
+        onTop: hit !== null && el.contains(hit),
+        x: Math.round(x),
+        y: Math.round(y),
+        window: `${window.innerWidth}x${window.innerHeight}`,
+      };
+    });
+    expect(
+      result.inside,
+      `"${result.name}" centre (${result.x},${result.y}) in ${result.window}`,
+    ).toBe(true);
+    expect(result.onTop, `"${result.name}" is not clipped or covered at its centre`).toBe(true);
+  }
+}
+
+// The owner's bug (30.11): with a single short card the page is short, and <main> (its own scroll
+// area) clipped the menu. The popover is now `position: fixed` (src/components/ui/menuPlacement.ts).
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 1280, height: 560 },
+  { width: 360, height: 600 },
+]) {
+  for (const shrunk of [false, true]) {
+    const name =
+      `one short list: every menu item reachable at ${viewport.width}x${viewport.height}` +
+      (shrunk ? ', root shrunk by a mobile toolbar' : '');
+    test.describe(() => {
+      test.use({ viewport });
+      test(name, async ({ page, backend, user }) => {
+        const trip = backend.db.seedTrip(user, TRIPS.rome);
+        backend.db.tripLists.seedList(trip, { title: 'יחידה', kind: 'todo', items: ['אחד'] });
+        await openLists(page, trip);
+        await expect(cardTitles(page)).toHaveText(['יחידה']);
+        if (shrunk) {
+          // Like a mobile browser toolbar taking 60 px: the app root (and so <main>) is shorter.
+          await page.addStyleTag({ content: '#root { height: calc(100% - 60px) }' });
+        }
+
+        const label = t('lists.card.menu', { title: 'יחידה' });
+        await card(page, 'יחידה').getByRole('button', { name: label, exact: true }).click();
+        const menu = page.getByRole('menu', { name: label, exact: true });
+        await expect(menu).toBeVisible();
+        await expect(menu.locator('xpath=..')).toHaveAttribute(
+          'data-placement',
+          /^(down|up|shifted|scroll)$/,
+        );
+        await expectEveryMenuItemReachable(menu);
+
+        await menu.getByRole('menuitem', { name: t('lists.card.delete'), exact: true }).click();
+        await expect(
+          page.getByRole('alertdialog', { name: t('lists.deleteConfirm.title') }),
+        ).toBeVisible();
+      });
+    });
+  }
+}
 
 // --- offline ----------------------------------------------------------------------------------
 

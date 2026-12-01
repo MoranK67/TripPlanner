@@ -9,11 +9,14 @@ import {
 } from 'react';
 import { Button } from './Button';
 import { cx } from './cx';
+import { placeMenu } from './menuPlacement';
 
-/** Space kept between the popover and the screen edge, in px. */
-const MENU_VIEWPORT_MARGIN = 12;
-/** The popover never gets shorter than this (it scrolls instead). */
-const MENU_MIN_HEIGHT = 120;
+/** True when the trigger sits in right-to-left text (the popover lines up with its left edge). */
+function isRtl(el: Element): boolean {
+  const direction = getComputedStyle(el).direction;
+  if (direction === 'rtl' || direction === 'ltr') return direction === 'rtl';
+  return (el.closest('[dir]')?.getAttribute('dir') ?? document.documentElement.dir) === 'rtl';
+}
 
 export interface MenuItem {
   /** Stable key. */
@@ -63,8 +66,9 @@ export interface MenuButtonProps {
  * move on to the next element; focus lands on the trigger). Focus returns
  * to the trigger whenever the menu closes from inside it (choosing an item included, so a dialog
  * opened by the item gives focus back to the trigger). A press outside closes it in place.
- * The popover opens below the trigger, aligned to its inline end, so it works in RTL and LTR; near
- * the bottom of the screen it flips above the trigger, and a menu taller than the room scrolls.
+ * The popover is `position: fixed` (never clipped by a scroll area or card around the trigger),
+ * aligned to the trigger's inline end so it works in RTL and LTR, and always fully on screen: below
+ * the trigger, else above it, else moved up to fit; only a menu taller than the window scrolls.
  */
 export function MenuButton({
   label,
@@ -87,21 +91,53 @@ export function MenuButton({
   // Which item to focus once the menu has rendered (set when it opens).
   const pendingFocus = useRef<'first' | 'last' | null>(null);
 
-  // Keep the popover on screen: it opens below the trigger, but flips above it when it does not
-  // fit below and there is more room above (e.g. a button near the bottom of a phone screen).
-  // Taller than the room it gets, it scrolls. Applied to the DOM before paint, so it never jumps.
+  // Keep the whole popover on screen (LIST-4 owner bug 30.11). It is `position: fixed` at window
+  // coordinates from the trigger, so no scroll area or card around the trigger can clip it, and
+  // `placeMenu` keeps it inside the window: below the trigger, else above, else moved up to fit,
+  // else scrolling. Applied to the DOM before paint (no jump), and again while anything scrolls or
+  // the window resizes, so it follows the trigger.
   useLayoutEffect(() => {
     const popover = popoverRef.current;
     const trigger = triggerRef.current;
     if (!open || !popover || !trigger) return;
-    const { top, bottom } = trigger.getBoundingClientRect();
-    const below = window.innerHeight - bottom - MENU_VIEWPORT_MARGIN;
-    const above = top - MENU_VIEWPORT_MARGIN;
-    const height = popover.getBoundingClientRect().height;
-    const up = height > below && above > below;
-    popover.dataset.placement = up ? 'up' : 'down';
-    const room = up ? above : below;
-    popover.style.maxHeight = height > room ? `${Math.max(room, MENU_MIN_HEIGHT)}px` : '';
+    function place() {
+      if (!popover || !trigger) return;
+      popover.style.maxHeight = '';
+      const size = popover.getBoundingClientRect();
+      const result = placeMenu(
+        trigger.getBoundingClientRect(),
+        { width: size.width, height: size.height },
+        { width: window.innerWidth, height: window.innerHeight },
+        isRtl(trigger),
+      );
+      popover.dataset.placement = result.placement;
+      popover.style.maxHeight = result.maxHeight === null ? '' : `${result.maxHeight}px`;
+      popover.style.top = `${result.top}px`;
+      popover.style.left = `${result.left}px`;
+      // A transformed or filtered ancestor makes `fixed` relative to itself instead of the window
+      // (e.g. a dialog during its opening animation): correct by where the popover really landed.
+      const landed = popover.getBoundingClientRect();
+      const dx = landed.left - result.left;
+      const dy = landed.top - result.top;
+      if (dx !== 0 || dy !== 0) {
+        popover.style.top = `${result.top - dy}px`;
+        popover.style.left = `${result.left - dx}px`;
+      }
+    }
+    place();
+    // Scrolling the menu's own list must not re-place it (that would reset its scroll position).
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popover.contains(e.target)) return;
+      place();
+    };
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('resize', place);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -221,12 +257,8 @@ export function MenuButton({
       {open && (
         <div
           ref={popoverRef}
-          data-placement="down"
-          className={cx(
-            'absolute end-0 z-[1500] w-max max-w-[calc(100vw-24px)] min-w-52 overflow-y-auto rounded-[var(--radius-field)] border border-line bg-panel py-1.5 text-ink shadow-[var(--shadow-pop)] motion-safe:animate-fade-in',
-            'data-[placement=down]:top-full data-[placement=down]:mt-1.5',
-            'data-[placement=up]:bottom-full data-[placement=up]:mb-1.5',
-          )}
+          // Window coordinates are set before paint by the placement effect above.
+          className="fixed z-[1500] w-max max-w-[calc(100vw-16px)] min-w-52 overflow-y-auto rounded-[var(--radius-field)] border border-line bg-panel py-1.5 text-ink shadow-[var(--shadow-pop)] motion-safe:animate-fade-in"
         >
           {note && (
             <p

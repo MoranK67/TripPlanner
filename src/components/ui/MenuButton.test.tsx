@@ -184,23 +184,40 @@ describe('MenuButton', () => {
   });
 });
 
-describe('MenuButton placement (stays on screen)', () => {
-  /** Fakes layout: the trigger at `triggerTop` (36 px tall), the popover `menuHeight` tall. */
+describe('MenuButton placement (never clipped, always on screen)', () => {
+  /**
+   * Fakes layout in a 768 px tall window: the trigger at `triggerTop` (36 px tall, left edge at
+   * 300), the popover `menuHeight` × 220 px wherever its style puts it, as a browser would.
+   */
   function layout(triggerTop: number, menuHeight: number) {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
-      const isTrigger = this.getAttribute('aria-haspopup') === 'menu';
-      const top = isTrigger ? triggerTop : 0;
-      const height = isTrigger ? 36 : menuHeight;
+      if (this.getAttribute('aria-haspopup') === 'menu') {
+        const top = triggerTop;
+        return {
+          top,
+          bottom: top + 36,
+          left: 300,
+          right: 336,
+          width: 36,
+          height: 36,
+          x: 300,
+          y: top,
+        } as DOMRect;
+      }
+      const top = Number.parseFloat(this.style.top) || 0;
+      const left = Number.parseFloat(this.style.left) || 0;
+      const max = Number.parseFloat(this.style.maxHeight);
+      const height = Number.isNaN(max) ? menuHeight : Math.min(menuHeight, max);
       return {
         top,
         bottom: top + height,
+        left,
+        right: left + 220,
+        width: 220,
         height,
-        left: 0,
-        right: 0,
-        width: 0,
-        x: 0,
+        x: left,
         y: top,
       } as DOMRect;
     });
@@ -212,29 +229,46 @@ describe('MenuButton placement (stays on screen)', () => {
 
   const popover = () => screen.getByRole('menu').parentElement!;
 
+  it('is fixed to the window, so no scroll area or card around the trigger can clip it', () => {
+    layout(100, 200);
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    expect(popover()).toHaveClass('fixed');
+    expect(popover()).not.toHaveClass('absolute');
+  });
+
   it('opens below the trigger when it fits', () => {
     layout(100, 200);
     const { trigger } = setup();
     fireEvent.click(trigger);
     expect(popover()).toHaveAttribute('data-placement', 'down');
+    expect(popover().style.top).toBe('142px');
     expect(popover().style.maxHeight).toBe('');
   });
 
-  it('flips above the trigger near the bottom of the screen', () => {
-    // jsdom's window is 768 px tall: 20 px below the trigger, 700 px above it.
+  it('flips above the trigger near the bottom of the window', () => {
     layout(712, 300);
     const { trigger } = setup();
     fireEvent.click(trigger);
     expect(popover()).toHaveAttribute('data-placement', 'up');
+    expect(popover().style.top).toBe(`${712 - 6 - 300}px`);
+  });
+
+  it('moves up to be fully visible when it fits neither below nor above (no hidden items)', () => {
+    layout(300, 500);
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    expect(popover()).toHaveAttribute('data-placement', 'shifted');
+    expect(popover().style.top).toBe(`${768 - 8 - 500}px`);
     expect(popover().style.maxHeight).toBe('');
   });
 
-  it('scrolls when it fits neither way', () => {
-    layout(300, 2000);
+  it('follows the trigger when the page scrolls', () => {
+    layout(100, 200);
     const { trigger } = setup();
     fireEvent.click(trigger);
-    // 420 px below (768 − 336 − 12 margin) beats 288 above (300 − 12): stays down, capped.
-    expect(popover()).toHaveAttribute('data-placement', 'down');
-    expect(popover().style.maxHeight).toBe('420px');
+    layout(50, 200);
+    fireEvent.scroll(window);
+    expect(popover().style.top).toBe('92px');
   });
 });
