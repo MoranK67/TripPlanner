@@ -91,8 +91,9 @@ begin
      where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace)
        and p.prosecdef
        and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e')),
-    array['private.can_access_trip(uuid,text)', 'private.handle_new_user()'],
-    'the only SECURITY DEFINER functions are can_access_trip and handle_new_user');
+    -- keep_alive() (KA-1) is public, so regprocedure prints it without the schema.
+    array['keep_alive()', 'private.can_access_trip(uuid,text)', 'private.handle_new_user()'],
+    'the only SECURITY DEFINER functions are keep_alive, can_access_trip and handle_new_user');
 end;
 $fn$;
 
