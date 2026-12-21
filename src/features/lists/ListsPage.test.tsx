@@ -233,7 +233,7 @@ describe('item actions', () => {
           .map((b) => b.closest('label')?.textContent),
       ).toEqual(['נעליים', 'מטען', 'דרכון']),
     );
-    expect(screen.getByText('מטען עבר למקום 2 מתוך 3')).toBeInTheDocument();
+    expect(await screen.findByText('מטען עבר למקום 2 מתוך 3')).toBeInTheDocument();
   });
 
   it('moves an item with Alt+ArrowUp', async () => {
