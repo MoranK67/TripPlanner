@@ -776,6 +776,10 @@
       "keyboardHint": "Alt עם חץ למעלה או למטה מזיז את הפריט",
       "counter": "{{count}} / {{max}}"
     },
+    "drag": {
+      "handle": "גרירה לשינוי הסדר: {{name}}",
+      "moved": "הועבר למקום {{position}} מתוך {{total}}"
+    },
     "textErrors": {
       "empty": "צריך לכתוב משהו",
       "control_char": "יש בטקסט תווים לא חוקיים",

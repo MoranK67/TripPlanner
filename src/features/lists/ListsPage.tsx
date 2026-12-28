@@ -6,6 +6,7 @@ import {
   LIST_KINDS,
   MAX_LISTS_PER_TRIP,
   moveIdBy,
+  moveIdTo,
   nextListColor,
   orderLists,
   type ListKind,
@@ -15,13 +16,16 @@ import {
 import { ListsExportDialog } from '@/features/export';
 import { errorMessage } from '@/i18n/errors';
 import { CopyListDialog } from './CopyListDialog';
+import { DRAG_HANDLE_ATTR } from './DragHandle';
 import { useCreateList, useDeleteList, useReorderLists, useTripListsQuery } from './hooks';
 import { KIND_ICONS } from './kindIcons';
 import { LIST_HEADING_ATTR, ListCard, type ListCardAction } from './ListCard';
 import { ListDialog, type ListDialogFocus } from './ListDialog';
 import { ListImportDialog } from './ListImportDialog';
 import { LIST_MESSAGE_PARAMS } from './listMessages';
+import { useAnnouncement } from './useAnnouncement';
 import { useListErrorToast } from './useListErrorToast';
+import { SORT_GROUP_ATTR, SORT_ID_ATTR, useSortable } from './useSortable';
 
 export interface ListsPageProps {
   trip: Trip;
@@ -56,6 +60,7 @@ export function ListsPage({ trip }: ListsPageProps) {
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const pageRef = useRef<HTMLElement>(null);
+  const gridRef = useRef<HTMLUListElement>(null);
   const showError = useListErrorToast();
   const createList = useCreateList(trip.id);
   const deleteList = useDeleteList(trip.id);
@@ -63,7 +68,7 @@ export function ListsPage({ trip }: ListsPageProps) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [quickKind, setQuickKind] = useState<ListKind | null>(null);
   const [focusNewItemOf, setFocusNewItemOf] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useAnnouncement();
   const clearFocusRequest = useCallback(() => setFocusNewItemOf(null), []);
 
   const lists = useMemo(() => sortLists(query.data ?? NO_LISTS), [query.data]);
@@ -123,6 +128,32 @@ export function ListsPage({ trip }: ListsPageProps) {
         ?.focus();
     });
   }
+
+  /** Drop of a dragged card at page place `to` (LIST-9). */
+  function dropList(listId: string, to: number) {
+    const ids = lists.map((l) => l.list.id);
+    const next = moveIdTo(ids, listId, to);
+    if (next.every((id, i) => id === ids[i])) return;
+    reorderLists.mutate(next, { onError: showError });
+    setAnnouncement(
+      t('lists.drag.moved', { position: next.indexOf(listId) + 1, total: next.length }),
+    );
+    // The card moves in the DOM; its handle had focus.
+    requestAnimationFrame(() => {
+      gridRef.current
+        ?.querySelector(`[${SORT_ID_ATTR}="${CSS.escape(listId)}"]`)
+        ?.querySelector<HTMLElement>(`header [${DRAG_HANDLE_ATTR}]`)
+        ?.focus();
+    });
+  }
+
+  const sortable = useSortable({
+    containerRef: gridRef,
+    mode: 'grid',
+    enabled: canEdit,
+    orderKey: lists.map((l) => l.list.id).join('|'),
+    onDrop: ({ id, to }) => dropList(id, to),
+  });
 
   function onCardAction(listId: string, action: ListCardAction) {
     switch (action.kind) {
@@ -238,9 +269,17 @@ export function ListsPage({ trip }: ListsPageProps) {
           onCreate={() => setDialog({ kind: 'create' })}
         />
       ) : (
-        <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] items-start gap-3 p-0 tablet:gap-4">
+        <ul
+          ref={gridRef}
+          className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] items-start gap-3 p-0 tablet:gap-4"
+        >
           {lists.map((entry, index) => (
-            <li key={entry.list.id} className="min-w-0">
+            <li
+              key={entry.list.id}
+              {...{ [SORT_ID_ATTR]: entry.list.id, [SORT_GROUP_ATTR]: 'lists' }}
+              // Lifted while dragged (LIST-9): above the other cards, with a deeper shadow.
+              className="min-w-0 data-[sorting=lifted]:relative data-[sorting=lifted]:z-10 data-[sorting=lifted]:rounded-[var(--radius-card)] data-[sorting=lifted]:shadow-[var(--shadow-pop)]"
+            >
               <ListCard
                 tripId={trip.id}
                 entry={entry}
@@ -251,6 +290,7 @@ export function ListsPage({ trip }: ListsPageProps) {
                 onAction={(action) => onCardAction(entry.list.id, action)}
                 focusNewItem={focusNewItemOf === entry.list.id}
                 onNewItemFocused={clearFocusRequest}
+                onDragHandlePointerDown={sortable.onHandlePointerDown}
               />
             </li>
           ))}

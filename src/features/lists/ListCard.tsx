@@ -5,16 +5,18 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type PointerEvent,
   type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, MenuButton, type MenuItem } from '@/components/ui';
+import { Button, cx, Input, MenuButton, type MenuItem } from '@/components/ui';
 import {
   canMoveListItem,
   LIST_ITEM_TEXT_MAX,
   listProgress,
   MAX_ITEMS_PER_LIST,
   moveListItemBy,
+  moveListItemTo,
   normalizeListText,
   orderListItems,
   validateListItemText,
@@ -30,11 +32,14 @@ import {
   useUpdateItem,
   useUpdateList,
 } from './hooks';
+import { DRAG_HANDLE_ATTR, DragHandle } from './DragHandle';
 import { KIND_ICONS } from './kindIcons';
 import { ITEM_ROW_ATTR, ListItemRow } from './ListItemRow';
 import { LIST_MESSAGE_PARAMS, listTextErrorMessage } from './listMessages';
 import { TextCounter } from './TextCounter';
+import { useAnnouncement } from './useAnnouncement';
 import { useListErrorToast } from './useListErrorToast';
+import { useSortable } from './useSortable';
 
 /** Attribute on a card's heading (focus target after a list is moved or deleted). */
 export const LIST_HEADING_ATTR = 'data-list-heading';
@@ -59,16 +64,27 @@ export interface ListCardProps {
   /** Focus the "פריט חדש" field once (right after the list was created). */
   focusNewItem?: boolean;
   onNewItemFocused?: () => void;
+  /** Press on the card's "⋮⋮" handle (LIST-9): the page drags the card. */
+  onDragHandlePointerDown?: (e: PointerEvent<HTMLButtonElement>) => void;
 }
 
 /** Where focus goes after the items re-render (a move or a check moves the row in the DOM). */
 type FocusRequest =
-  { itemId: string; target: 'menu' | 'checkbox' } | { itemId: null; target: 'new' };
+  { itemId: string; target: 'menu' | 'checkbox' | 'handle' } | { itemId: null; target: 'new' };
+
+/** Drag group of a row: placeholders apart, and checked apart from unchecked in a checklist. */
+function sortGroupOf(item: TripListItem, checkable: boolean): string {
+  if (isPendingItem(item)) return 'pending';
+  if (!checkable) return 'all';
+  return item.checked ? 'checked' : 'open';
+}
 
 /**
  * One list on the lists page (LIST-4): a header band in the list colour with the kind icon, the
  * title, the "7 מתוך 12" progress of a checklist and the list menu; the items (unchecked first,
  * then checked, struck through); and the "פריט חדש" field, which adds on Enter and keeps focus.
+ * Items are dragged by their "⋮⋮" handle inside their group (LIST-9); the card's own handle in
+ * the header is wired by the page, which drags the cards.
  */
 export function ListCard({
   tripId,
@@ -80,6 +96,7 @@ export function ListCard({
   onAction,
   focusNewItem = false,
   onNewItemFocused,
+  onDragHandlePointerDown,
 }: ListCardProps) {
   const { t } = useTranslation();
   const { list } = entry;
@@ -87,12 +104,13 @@ export function ListCard({
   const kindId = useId();
   const cardRef = useRef<HTMLElement>(null);
   const newItemRef = useRef<HTMLInputElement>(null);
+  const itemsRef = useRef<HTMLUListElement>(null);
   const showError = useListErrorToast();
   const updateList = useUpdateList(tripId);
   const updateItem = useUpdateItem(tripId);
   const deleteItem = useDeleteItem(tripId);
   const reorderItems = useReorderItems(tripId);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useAnnouncement();
 
   const items = orderListItems(entry.items, list.checkable);
   const progress = listProgress(entry.items);
@@ -112,7 +130,11 @@ export function ListCard({
     }
     const row = card.querySelector(`[${ITEM_ROW_ATTR}="${CSS.escape(request.itemId)}"]`);
     const selector =
-      request.target === 'checkbox' ? 'input[type="checkbox"]' : '[aria-haspopup="menu"]';
+      request.target === 'checkbox'
+        ? 'input[type="checkbox"]'
+        : request.target === 'handle'
+          ? `[${DRAG_HANDLE_ATTR}]`
+          : '[aria-haspopup="menu"]';
     row?.querySelector<HTMLElement>(selector)?.focus();
   });
 
@@ -136,11 +158,14 @@ export function ListCard({
     if (!canMoveListItem(saved, list.checkable, item.id, offset)) return;
     const ids = moveListItemBy(saved, list.checkable, item.id, offset);
     // The row moves in the DOM: keep focus on the control the user was on.
+    const active = document.activeElement;
     const onCheckbox =
-      via === 'keyboard' &&
-      document.activeElement instanceof HTMLInputElement &&
-      document.activeElement.type === 'checkbox';
-    focusRequest.current = { itemId: item.id, target: onCheckbox ? 'checkbox' : 'menu' };
+      via === 'keyboard' && active instanceof HTMLInputElement && active.type === 'checkbox';
+    const onHandle = via === 'keyboard' && active?.hasAttribute(DRAG_HANDLE_ATTR) === true;
+    focusRequest.current = {
+      itemId: item.id,
+      target: onCheckbox ? 'checkbox' : onHandle ? 'handle' : 'menu',
+    };
     reorderItems.mutate({ listId: list.id, ids }, { onError: showError });
     // Announce the new place among the visible order.
     const display = orderListItems(
@@ -155,6 +180,35 @@ export function ListCard({
       }),
     );
   }
+
+  /** Drop of a dragged row at `groupIndex` inside its group (LIST-9). */
+  function drop(itemId: string, groupIndex: number) {
+    const item = saved.find((i) => i.id === itemId);
+    if (!item) return;
+    const ids = moveListItemTo(saved, list.checkable, itemId, groupIndex);
+    const before = orderListItems(saved, false).map((i) => i.id);
+    if (ids.every((id, i) => id === before[i])) return;
+    focusRequest.current = { itemId, target: 'handle' };
+    reorderItems.mutate({ listId: list.id, ids }, { onError: showError });
+    const display = orderListItems(
+      saved.map((i) => ({ ...i, position: ids.indexOf(i.id) })),
+      list.checkable,
+    );
+    setAnnouncement(
+      t('lists.drag.moved', {
+        position: display.findIndex((i) => i.id === itemId) + 1,
+        total: display.length,
+      }),
+    );
+  }
+
+  const sortable = useSortable({
+    containerRef: itemsRef,
+    mode: 'list',
+    enabled: canEdit,
+    orderKey: items.map((i) => i.id).join('|'),
+    onDrop: ({ id, groupIndex }) => drop(id, groupIndex),
+  });
 
   function remove(item: TripListItem) {
     const at = items.findIndex((i) => i.id === item.id);
@@ -248,9 +302,21 @@ export function ListCard({
       className="rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow-card)]"
     >
       <header
-        className="flex items-start gap-2 rounded-t-[calc(var(--radius-card)-1px)] py-1.5 ps-3.5 pe-1 text-block-ink"
+        className={cx(
+          'flex items-start gap-2 rounded-t-[calc(var(--radius-card)-1px)] py-1.5 pe-1 text-block-ink',
+          onDragHandlePointerDown ? 'ps-1' : 'ps-3.5',
+        )}
         style={{ backgroundColor: list.color }}
       >
+        {onDragHandlePointerDown && (
+          <DragHandle
+            name={list.title}
+            disabled={!canEdit}
+            disabledReason={disabledReason}
+            onPointerDown={onDragHandlePointerDown}
+            className="-me-1 text-block-ink-soft"
+          />
+        )}
         <span aria-hidden="true" className="mt-2 shrink-0 text-[17px] leading-none">
           {KIND_ICONS[list.kind]}
         </span>
@@ -298,6 +364,7 @@ export function ListCard({
         <p className="m-0 px-3.5 pt-3 pb-1 text-[13.5px] text-ink-soft">{t('lists.items.empty')}</p>
       ) : (
         <ul
+          ref={itemsRef}
           aria-label={t('lists.items.label', { title: list.title })}
           className="m-0 list-none p-0"
         >
@@ -319,6 +386,8 @@ export function ListCard({
                 }
                 onDelete={() => remove(item)}
                 onMove={(offset, via) => move(item, offset, via)}
+                sortGroup={sortGroupOf(item, list.checkable)}
+                onDragHandlePointerDown={pending ? undefined : sortable.onHandlePointerDown}
               />
             );
           })}

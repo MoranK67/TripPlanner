@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { cx, Input, MenuButton, type MenuItem } from '@/components/ui';
 import {
@@ -8,8 +16,10 @@ import {
   type ListTextError,
   type TripListItem,
 } from '@/domain';
+import { DragHandle } from './DragHandle';
 import { listTextErrorMessage } from './listMessages';
 import { TextCounter } from './TextCounter';
+import { SORT_GROUP_ATTR, SORT_ID_ATTR } from './useSortable';
 
 /** Marks the row element, so the card can move focus back to a row after it re-renders. */
 export const ITEM_ROW_ATTR = 'data-list-item';
@@ -31,12 +41,17 @@ export interface ListItemRowProps {
   onDelete: () => void;
   /** −1 = up, +1 = down (inside the item's group: unchecked or checked). */
   onMove: (offset: -1 | 1, via: 'menu' | 'keyboard') => void;
+  /** Drag group (LIST-9): a row can only be dropped among rows of the same group. */
+  sortGroup: string;
+  /** Press on the "⋮⋮" handle; without it (a placeholder) the row has no handle. */
+  onDragHandlePointerDown?: (e: PointerEvent<HTMLButtonElement>) => void;
 }
 
 /**
  * One item of a list (LIST-4): a real checkbox with the text as its label (struck through when
  * checked) or a bullet, and a "⋯" menu with edit, move up / down and delete. Inline edit: Enter or
- * leaving the field saves, Esc cancels. Alt+↑ / Alt+↓ move the item from the keyboard.
+ * leaving the field saves, Esc cancels. Alt+↑ / Alt+↓ move the item from the keyboard; the "⋮⋮"
+ * handle at the start of the row drags it (LIST-9, the card runs the drag).
  */
 export function ListItemRow({
   item,
@@ -50,6 +65,8 @@ export function ListItemRow({
   onSaveText,
   onDelete,
   onMove,
+  sortGroup,
+  onDragHandlePointerDown,
 }: ListItemRowProps) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -119,14 +136,28 @@ export function ListItemRow({
   return (
     <li
       ref={rowRef}
-      {...{ [ITEM_ROW_ATTR]: item.id }}
+      {...{ [ITEM_ROW_ATTR]: item.id, [SORT_ID_ATTR]: item.id, [SORT_GROUP_ATTR]: sortGroup }}
       onKeyDown={onKeyDown}
       aria-busy={pending || undefined}
       className={cx(
-        'flex items-start gap-1 border-b border-line ps-3 pe-1 last:border-b-0',
+        'flex items-start gap-1 border-b border-line ps-1 pe-1 last:border-b-0',
+        // Lifted while dragged (LIST-9): above its neighbours, on the card's background.
+        'data-[sorting=lifted]:relative data-[sorting=lifted]:z-10 data-[sorting=lifted]:rounded-lg data-[sorting=lifted]:bg-panel data-[sorting=lifted]:shadow-[var(--shadow-block-hover)]',
         pending && 'opacity-60',
       )}
     >
+      {onDragHandlePointerDown && !editing ? (
+        <DragHandle
+          name={item.text}
+          disabled={!editable}
+          disabledReason={disabledReason}
+          onPointerDown={onDragHandlePointerDown}
+          className="text-ink-soft"
+        />
+      ) : (
+        // Same box as the handle, so the texts of all rows line up.
+        <span aria-hidden="true" className="h-9 w-7 shrink-0 pointer-coarse:size-11" />
+      )}
       {editing ? (
         <EditItemForm
           item={item}
