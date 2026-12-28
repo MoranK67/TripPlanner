@@ -1,4 +1,11 @@
-import { defaultShouldDehydrateQuery, type Query, type QueryClient } from '@tanstack/react-query';
+import {
+  defaultShouldDehydrateQuery,
+  dehydrate,
+  onlineManager,
+  type DehydrateOptions,
+  type Query,
+  type QueryClient,
+} from '@tanstack/react-query';
 import {
   persistQueryClientRestore,
   persistQueryClientSubscribe,
@@ -92,6 +99,11 @@ export function withPersistData(client: PersistedClient): PersistedClient {
   };
 }
 
+const DEHYDRATE_OPTIONS: DehydrateOptions = {
+  shouldDehydrateQuery: shouldPersistQuery,
+  shouldDehydrateMutation: () => false,
+};
+
 /** Marker: `serialize` returns it for a write that must be dropped (see below). */
 const SKIP_WRITE = '';
 
@@ -108,22 +120,87 @@ export function createQueryCachePersistence(
   // Bumped by every start() and stop(): a restore that finishes after a newer start/stop (e.g.
   // React StrictMode's start → stop → start for the same user) must not subscribe as well.
   let generation = 0;
+  // True while the cache has changes that are not in storage yet: set by every change (each one
+  // asks the persister to save), cleared by every write. A flush with nothing new does nothing,
+  // since a hidden page (every app switch on a phone) would otherwise re-save the whole cache.
+  let dirty = false;
 
-  const persister = createSyncStoragePersister({
+  const serialize = (client: PersistedClient) =>
+    client.buster === activeBuster ? JSON.stringify(withPersistData(client)) : SKIP_WRITE;
+
+  const syncPersister = createSyncStoragePersister({
     storage: storage && {
       getItem: (key) => storage.getItem(key),
       setItem: (key, value) => {
-        if (value !== SKIP_WRITE) storage.setItem(key, value);
+        if (value === SKIP_WRITE) return;
+        storage.setItem(key, value);
+        dirty = false;
       },
       removeItem: (key) => storage.removeItem(key),
     },
     key: QUERY_CACHE_STORAGE_KEY,
     throttleTime: QUERY_CACHE_THROTTLE_MS,
-    serialize: (client: PersistedClient) =>
-      client.buster === activeBuster ? JSON.stringify(withPersistData(client)) : SKIP_WRITE,
+    serialize,
     // Storage full: drop the oldest queries until it fits.
     retry: removeOldestQuery,
   });
+  const persister: typeof syncPersister = {
+    ...syncPersister,
+    persistClient: (client) => {
+      dirty = true;
+      return syncPersister.persistClient(client);
+    },
+  };
+
+  /**
+   * Saves the cache right now, bypassing the throttle (CACHE-1): a reload or tab close within
+   * QUERY_CACHE_THROTTLE_MS of a change would otherwise lose that change, and the reloaded page
+   * would show the old data. Same content and storage-full handling as the throttled save.
+   */
+  function saveNow(buster: string) {
+    if (!storage || !dirty || buster !== activeBuster) return;
+    try {
+      let client: PersistedClient | undefined = {
+        buster,
+        timestamp: Date.now(),
+        clientState: dehydrate(queryClient, DEHYDRATE_OPTIONS),
+      };
+      let errorCount = 0;
+      while (client) {
+        try {
+          const value = serialize(client);
+          if (value === SKIP_WRITE) return;
+          storage.setItem(QUERY_CACHE_STORAGE_KEY, value);
+          dirty = false;
+          return;
+        } catch (error) {
+          errorCount += 1;
+          client = removeOldestQuery({
+            persistedClient: client,
+            error: error instanceof Error ? error : new Error(String(error)),
+            errorCount,
+          });
+        }
+      }
+    } catch {
+      // Not savable right now: the throttled save that is still pending tries again.
+    }
+  }
+
+  /** Flushes on `pagehide` and when the page is hidden (the last reliable moments to write). */
+  function subscribeFlush(buster: string): () => void {
+    if (!storage || typeof window === 'undefined') return () => {};
+    const onPageHide = () => saveNow(buster);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') saveNow(buster);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }
 
   function stop() {
     generation += 1;
@@ -138,6 +215,7 @@ export function createQueryCachePersistence(
       const run = generation;
       const buster = queryCacheBuster(userId);
       activeBuster = buster;
+      dirty = false;
       try {
         await persistQueryClientRestore({
           queryClient,
@@ -151,15 +229,23 @@ export function createQueryCachePersistence(
       // Stopped, signed out, switched user or started again while restoring.
       if (run !== generation) return;
       unsubscribe?.();
-      unsubscribe = persistQueryClientSubscribe({
+      const unsubscribeSave = persistQueryClientSubscribe({
         queryClient,
         persister,
         buster,
-        dehydrateOptions: {
-          shouldDehydrateQuery: shouldPersistQuery,
-          shouldDehydrateMutation: () => false,
-        },
+        dehydrateOptions: DEHYDRATE_OPTIONS,
       });
+      const unsubscribeFlush = subscribeFlush(buster);
+      unsubscribe = () => {
+        unsubscribeSave();
+        unsubscribeFlush();
+      };
+      // Restored queries count as fresh (staleTime), yet the saved copy may be older than the
+      // server, e.g. a change saved on another device. Online, mark them stale once so what is
+      // shown reloads as soon as it mounts (CACHE-1). Offline the saved copy is all there is:
+      // leave it alone (no failing requests); a reconnect refetches anyway (refetchOnReconnect).
+      // Mutations are never saved, so there are no paused ones to resume here.
+      if (onlineManager.isOnline()) void queryClient.invalidateQueries();
     },
     stop,
     clear() {

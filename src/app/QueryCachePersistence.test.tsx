@@ -142,6 +142,21 @@ describe('QueryCachePersistence (M7.3)', () => {
     expect(seenAtFetch).toEqual([['רומא']]);
   });
 
+  it('online: a restored, still "fresh" list reloads once after the restore (CACHE-1)', async () => {
+    const storage = memoryStorage();
+    seed(storage, 'u1', ['ישן']);
+    const queryFn = vi.fn(async () => ['חדש']);
+    function FreshNames() {
+      // Like the app: 30 s staleTime, so without the post-restore reload nothing would refetch.
+      const query = useQuery<string[]>({ queryKey: ['trips', 'list'], queryFn, staleTime: 30_000 });
+      return <p data-testid="names">{query.data ? query.data.join(',') : 'none'}</p>;
+    }
+    renderApp(storage, <FreshNames />);
+    emit('initial_session', 'u1');
+    expect(await screen.findByText('חדש')).toBeInTheDocument();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
   it('deletes the saved cache and the in-memory data on sign-out', async () => {
     const storage = memoryStorage();
     seed(storage, 'u1', ['רומא']);
