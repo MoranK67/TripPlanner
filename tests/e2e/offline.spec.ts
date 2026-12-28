@@ -78,9 +78,14 @@ test('offline reload: the trips list and a trip render from the cache, read-only
   // Online once: list and trip are loaded and saved.
   await page.goto('/trips');
   await expect(page.getByRole('link', { name: new RegExp(TRIPS.lisbon.name) })).toBeVisible();
+  // Saving is throttled (1 s) and the trip page never loads the trips list: navigating away
+  // before the list was written would lose it, and the offline /trips below would be empty.
+  await expect.poll(() => cached(page)).toContain(TRIPS.lisbon.name);
   await page.goto(`/trips/${trip.id}`);
   await expect(page.getByRole('button', { name: 'קולוסיאום 11:00–13:00' })).toBeVisible();
+  // Both the trip and (restored, then saved again) the list are in the saved cache.
   await expect.poll(() => cached(page)).toContain('פנתאון');
+  expect(await cached(page)).toContain(TRIPS.lisbon.name);
   await expect(page.getByText(t('app.offline'))).toHaveCount(0);
 
   await goOffline(context);
